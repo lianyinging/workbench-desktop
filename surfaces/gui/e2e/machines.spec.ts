@@ -503,7 +503,7 @@ test("settings shell (UX-046): scoped rail, machine picker, machine-scoped Model
       }),
     }),
   );
-  await page.getByRole("button", { name: "Skills", exact: true }).click();
+  await page.getByTestId("settings-tab-skills").click();
   await expect(page.getByText("remote-only-skill")).toBeVisible();
   await expect(page.getByText(/On ⌂ hetzner-box — reusable instructions/)).toBeVisible();
 
@@ -534,7 +534,7 @@ test("settings shell (UX-046): scoped rail, machine picker, machine-scoped Model
       }),
     }),
   );
-  await page.getByRole("button", { name: "Coworkers", exact: true }).click();
+  await page.getByTestId("settings-tab-personas").click();
   await expect(page.getByText("Remote Coworker")).toBeVisible();
 
   // Context optimization reads THE MACHINE's settings (the same proxied
@@ -684,7 +684,7 @@ test("cloud mode: Connect in browser on a machine's connector seals the broker's
   await page.goto("/");
   await page.getByTestId("account-row").click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Connectors", exact: true }).click();
+  await page.getByTestId("settings-tab-connectors").click();
   await page.getByTestId("machine-scope-picker").click();
   await page.locator(`[role="option"][data-value="m1"]`).click();
   const button = page.getByTestId("remote-connect-browser-notion");

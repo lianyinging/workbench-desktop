@@ -8,7 +8,7 @@ const openSkills = async (page: import("@playwright/test").Page) => {
   await page.goto("/");
   await page.getByTestId("account-row").click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Skills", exact: true }).click();
+  await page.getByTestId("settings-tab-skills").click();
 };
 
 test("skills-settings: create via the menu → name-first banner; edit persists", async ({ page }) => {

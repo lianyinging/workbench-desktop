@@ -131,6 +131,27 @@ describe("McpToolReview (OPE-136 §3)", () => {
     await waitFor(() => expect(screen.getByTestId("mcp-tools-saved-jirax")).toBeTruthy());
   });
 
+  it("select-all enables every offered tool and clears their declines", async () => {
+    getMcpTools.mockResolvedValue({ ok: true, tools: OFFERED });
+    render(
+      <McpToolReview
+        server={server({ include_tools: ["getIssue"], exclude_tools: ["createIssue", "deleteIssue"] })}
+        onChanged={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId("mcp-tools-select-all-jirax")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("mcp-tools-select-all-jirax"));
+    await waitFor(() =>
+      expect(patchMcpServer).toHaveBeenCalledWith("jirax", {
+        include_tools: ["getIssue", "createIssue", "deleteIssue"],
+        exclude_tools: [],
+      }),
+    );
+    for (const t of OFFERED) {
+      expect((screen.getByTestId(`mcp-tool-check-${t.name}`) as HTMLInputElement).checked).toBe(true);
+    }
+  });
+
   it("a declined tool is remembered as DECLINED — absent, but never 'new'", async () => {
     // Owner catch 2026-08-30: unchecking a tool earned it the "new" badge, because
     // the include list alone can't tell "you said no" from "the server added it".

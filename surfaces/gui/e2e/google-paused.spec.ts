@@ -40,7 +40,7 @@ async function serveGmail(page, extra: Record<string, unknown>) {
 async function openConnectors(page) {
   await page.goto("/");
   await page.getByTestId("account-row").click();
-  await page.getByRole("button", { name: "Connectors", exact: true }).click();
+  await page.getByTestId("account-menu").getByRole("button", { name: "Connectors", exact: true }).click();
 }
 
 test("paused one-click: Coming soon badge in the connect modal, manual path alive", async ({

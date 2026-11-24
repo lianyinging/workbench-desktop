@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { TAG_QUIET, TAG_WARN } from "./ui";
 
@@ -126,5 +126,42 @@ export function SavedTick({ show, testId }: { show: boolean; testId?: string }) 
     <span className="text-meta text-ok" data-testid={testId}>
       {t("tools.saved")}
     </span>
+  );
+}
+
+/** Master checkbox for a tool list: checked = all on, indeterminate = partial. */
+export function SelectAllRow({
+  checkedCount,
+  total,
+  onToggle,
+  testId,
+}: {
+  checkedCount: number;
+  total: number;
+  onToggle: (selectAll: boolean) => void;
+  testId?: string;
+}) {
+  const { t } = useTranslation();
+  const ref = useRef<HTMLInputElement>(null);
+  const allOn = total > 0 && checkedCount === total;
+  const someOn = checkedCount > 0 && !allOn;
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = someOn;
+  }, [someOn]);
+  if (total <= 1) return null;
+  return (
+    <label className="flex items-center gap-2.5 px-4 py-2 cursor-pointer hover:bg-paper/40 border-b border-line">
+      <input
+        ref={ref}
+        type="checkbox"
+        checked={allOn}
+        data-testid={testId}
+        aria-label={t("tools.select_all_aria")}
+        onChange={() => onToggle(!allOn)}
+      />
+      <span className="text-ui text-muted">
+        {allOn ? t("tools.deselect_all") : t("tools.select_all")}
+      </span>
+    </label>
   );
 }

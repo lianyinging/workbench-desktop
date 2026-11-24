@@ -457,6 +457,7 @@ export function SettingsView({
               return (
                 <button
                   key={tb.key}
+                  data-testid={`settings-tab-${tb.key}`}
                   className={
                     "w-full text-left px-2 py-1.5 rounded-[7px] text-ui flex items-center gap-2 " +
                     (active ? "bg-chromeHover text-ink font-medium" : "text-ink hover:bg-chromeHover")
@@ -842,7 +843,7 @@ function PersonasSection({
             : t("settings.personas_intro")
         }
       />
-      <p className="text-ui text-muted leading-relaxed max-w-[560px] mt-5 mb-1">
+      <p className="text-ui text-muted leading-relaxed max-w-[560px] mt-5 mb-0">
         {t("settings.personas_desc")}
       </p>
       <PersonasTab onOpenPersona={onOpenPersona} machine={machine} />

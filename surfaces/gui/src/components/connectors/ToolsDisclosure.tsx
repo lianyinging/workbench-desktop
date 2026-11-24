@@ -1,6 +1,13 @@
 import { useTranslation } from "react-i18next";
 import { updateConnectorTools, type Connector } from "../../api";
-import { ApprovalChip, SavedTick, ToolRow, ToolsCountLine, useSavedTick } from "./ToolReview";
+import {
+  ApprovalChip,
+  SavedTick,
+  SelectAllRow,
+  ToolRow,
+  ToolsCountLine,
+  useSavedTick,
+} from "./ToolReview";
 import { GRP, ROW } from "./ui";
 
 // Collapsed-by-default Tools group, shared by every connector detail page
@@ -12,6 +19,13 @@ export function ToolsDisclosure({ c, onChanged }: { c: Connector; onChanged: () 
   const [savedTick, flashTick] = useSavedTick();
   if (!c.tools?.length) return null;
   const enabled = c.tools.filter((tool) => tool.enabled).length;
+  const setAll = async (selectAll: boolean) => {
+    const patch: Record<string, boolean> = {};
+    for (const tool of c.tools) patch[tool.name] = selectAll;
+    await updateConnectorTools(c.name, patch);
+    onChanged();
+    flashTick();
+  };
   return (
     <div className={GRP + " mt-6"}>
       <details>
@@ -27,6 +41,12 @@ export function ToolsDisclosure({ c, onChanged }: { c: Connector; onChanged: () 
         <div className="px-4 pb-1.5">
           <ToolsCountLine checked={enabled} total={c.tools.length} showCount={false} />
         </div>
+        <SelectAllRow
+          checkedCount={enabled}
+          total={c.tools.length}
+          onToggle={(on) => void setAll(on)}
+          testId={`connector-tools-select-all-${c.name}`}
+        />
         {c.tools.map((tool) => (
           <ToolRow
             key={tool.name}

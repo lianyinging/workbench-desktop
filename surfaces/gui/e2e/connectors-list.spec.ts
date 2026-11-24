@@ -8,7 +8,7 @@ import { test } from "./fixtures";
 async function openConnectors(page) {
   await page.goto("/");
   await page.getByTestId("account-row").click();
-  await page.getByRole("button", { name: "Connectors", exact: true }).click();
+  await page.getByTestId("account-menu").getByRole("button", { name: "Connectors", exact: true }).click();
 }
 
 test("connected connectors come first with status + health chip", async ({ page }) => {

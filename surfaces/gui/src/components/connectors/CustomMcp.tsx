@@ -28,7 +28,7 @@ import {
   ROW,
   TAG_QUIET,
 } from "./ui";
-import { SavedTick, ToolRow, ToolsCountLine, useSavedTick } from "./ToolReview";
+import { SavedTick, SelectAllRow, ToolRow, ToolsCountLine, useSavedTick } from "./ToolReview";
 
 // Custom/BYO MCP servers on the Connectors page (UX-DECISIONS §21 + UX-034: the
 // separate MCP tab is retired). They render as a "Custom · MCP" group at the end
@@ -521,6 +521,23 @@ export function McpToolReview({
     }
   };
 
+  const setAll = (selectAll: boolean) => {
+    if (!checked || !offered) return;
+    const names = offered.map((tool) => tool.name);
+    const next = selectAll ? new Set(names) : new Set<string>();
+    setChecked(next);
+    if (!firstReview) {
+      const offeredSet = new Set(names);
+      // Selecting all clears declines for currently offered tools (keeps stale
+      // exclude entries for tools the server no longer lists). Deselecting all
+      // declines every offered name without dropping prior excludes.
+      const declined = selectAll
+        ? excluded.filter((n) => !offeredSet.has(n))
+        : Array.from(new Set([...excluded, ...names]));
+      void persist(next, declined).then(flashTick);
+    }
+  };
+
   return (
     <div className={GRP} data-testid={`mcp-tools-review-${server.name}`}>
       {/* The legacy server-wide don't-ask flag, finally VISIBLE (finding 3) — with the
@@ -597,6 +614,12 @@ export function McpToolReview({
             {offered.length === 0 && (
               <div className="text-meta text-faint px-4 py-1">{t("manage.mcp_no_tools")}</div>
             )}
+            <SelectAllRow
+              checkedCount={checked.size}
+              total={offered.length}
+              onToggle={setAll}
+              testId={`mcp-tools-select-all-${server.name}`}
+            />
             {offered.map((tool) => {
               // "new" = the SERVER's menu grew: a name neither list has ever seen.
               // A tool you declined sits on the exclude list — absent, but not new.

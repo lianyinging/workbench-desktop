@@ -63,6 +63,7 @@ const baseProps = {
   scheduledActive: false,
   industryAppsActive: false,
   coworkerKitActive: false,
+  coworkerKitTab: null,
   integrationsActive: false,
   auditActive: false,
   inboxActive: false,

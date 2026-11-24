@@ -97,7 +97,7 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { reconcileResolvedGates, retireFinishedGate } from "./gateReconciliation";
 import { ScheduledView } from "./components/ScheduledView";
 import { IndustryAppsView } from "./components/IndustryAppsView";
-import { CoworkerKitView } from "./components/CoworkerKitView";
+import { CoworkerKitView, type CoworkerKitTab } from "./components/CoworkerKitView";
 import { RightRail } from "./components/RightRail";
 import { SettingsView, type SetTab } from "./components/SettingsView";
 import { PersonaView } from "./components/PersonaView";
@@ -402,6 +402,8 @@ export function App() {
   >("session");
   // After 「前往」 into an industry-app embed, hide the desktop sidebar (solo shell).
   const [industryAppsSolo, setIndustryAppsSolo] = useState(false);
+  // Which tab the split sidebar rows (同事 / 技能 / 连接器) open onto.
+  const [coworkerKitTab, setCoworkerKitTab] = useState<CoworkerKitTab>("experts");
   // The active session rides the URL (#/s/{id}) so refresh and bookmarks
   // come back here. Deep-link intent (approve) wins until consumed, and the
   // Settings surface reflects its own routes — leaving it hands the URL back.
@@ -2234,7 +2236,10 @@ export function App() {
           setIndustryAppsSolo(false);
           setSurface("industryApps");
         }}
-        onOpenCoworkerKit={() => setSurface("coworkerKit")}
+        onOpenCoworkerKit={(tab = "experts") => {
+          setCoworkerKitTab(tab);
+          setSurface("coworkerKit");
+        }}
         onOpenIntegrations={() => openSettings("connectors")}
         onOpenAudit={() => {
           setAuditCallId(undefined);
@@ -2245,6 +2250,7 @@ export function App() {
         scheduledActive={surface === "scheduled"}
         industryAppsActive={surface === "industryApps"}
         coworkerKitActive={surface === "coworkerKit"}
+        coworkerKitTab={surface === "coworkerKit" ? coworkerKitTab : null}
         integrationsActive={surface === "settings" && settingsTab === "connectors"}
         auditActive={surface === "audit"}
         inboxActive={surface === "inbox"}
@@ -2285,6 +2291,7 @@ export function App() {
         />
       ) : surface === "coworkerKit" ? (
         <CoworkerKitView
+          initialTab={coworkerKitTab}
           navCollapsed={navCollapsed}
           onToggleNav={toggleNav}
           onOpenPersona={(id) => openPersona(id, "coworkerKit")}

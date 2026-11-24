@@ -19,10 +19,11 @@ import { Toggle } from "./Toggle";
 import { SelectMenu } from "./SelectMenu";
 import { listPersonaName } from "../personaScope";
 
-// Personas management (UX-035): grouped General/Security lists with ONE toggle per row
-// (enable implies picker); in-picker nuance, set-default, export and delete live on the
-// per-coworker detail page. Unshipped coworkers (ships:false) and the installer are quiet
-// text disclosures at the bottom; Folder/Zip install through native pickers.
+// Personas management (UX-035): type filter in the page head (All / General /
+// Engineering / Security); ONE toggle per row (enable implies picker). In-picker
+// nuance, set-default, export and delete live on the per-coworker detail page.
+// Unshipped coworkers (ships:false) and the installer are quiet text disclosures
+// at the bottom; Folder/Zip install through native pickers.
 const CARD = "rounded-xl2 border border-line bg-panel";
 const SELECT = "px-2.5 py-2 rounded-lg border border-line bg-paper text-ui text-ink shrink-0";
 const INPUT =
@@ -33,6 +34,13 @@ const BTN_BORDERED =
 
 const QUIET_ROW =
   "w-full flex items-center gap-2 px-4 pt-2 mt-6 text-ui text-muted select-none";
+
+type PersonaGroupFilter = "all" | "general" | "engineering" | "security";
+
+function personaGroup(p: Persona): Exclude<PersonaGroupFilter, "all"> {
+  if (p.group === "engineering" || p.group === "security") return p.group;
+  return "general";
+}
 
 export function PersonasTab({
   onOpenPersona,
@@ -53,6 +61,7 @@ export function PersonasTab({
   const [consent, setConsent] = useState<PersonaConsent[] | null>(null);
   const [showUnshipped, setShowUnshipped] = useState(false);
   const [showInstall, setShowInstall] = useState(false);
+  const [groupFilter, setGroupFilter] = useState<PersonaGroupFilter>("all");
   // Disabling archives the persona's conversations (server-side), so when there are any we
   // arm an inline confirm (same two-step idiom as delete) instead of flipping immediately.
   const [confirmOff, setConfirmOff] = useState<string | null>(null);
@@ -157,14 +166,23 @@ export function PersonasTab({
   };
 
   const unshipped = personas.filter((p) => p.ships === false);
+  const shipped = personas.filter((p) => p.ships !== false);
+  const groupOrder: Array<Exclude<PersonaGroupFilter, "all">> = [
+    "general",
+    "engineering",
+    "security",
+  ];
+  const shippedByGroup = (g: Exclude<PersonaGroupFilter, "all">) =>
+    shipped.filter((p) => personaGroup(p) === g);
+  const filteredShipped =
+    groupFilter === "all"
+      ? groupOrder.flatMap((g) => shippedByGroup(g))
+      : shippedByGroup(groupFilter);
 
-  const group = (title: string | null, list: Persona[]) => {
+  const renderList = (list: Persona[], className = "mt-1.5") => {
     if (list.length === 0) return null;
     return (
-      <div className={title ? "mt-7" : "mt-1.5"}>
-        {title && (
-          <div className="text-meta font-semibold text-muted px-4 mb-1.5">{title}</div>
-        )}
+      <div className={className}>
         <div className={CARD + " divide-y divide-line"}>
           {list.map((p) => (
             <div key={p.id} className="px-[18px] py-4">
@@ -251,6 +269,13 @@ export function PersonasTab({
     );
   };
 
+  const filterTabs: Array<{ id: PersonaGroupFilter; label: string }> = [
+    { id: "all", label: t("personas.filter_all") },
+    { id: "general", label: t("personas.group_general") },
+    { id: "engineering", label: t("personas.group_engineering") },
+    { id: "security", label: t("personas.group_security") },
+  ];
+
   return (
     <div>
       {index.cachedAt ? <CachedNote at={index.cachedAt} /> : null}
@@ -265,36 +290,27 @@ export function PersonasTab({
       ) : index.error && !index.data && machine ? (
         <UnreachableRow machineName={machine.name} />
       ) : null}
-      {/* One toggle per row (enable implies picker); ★ marks the default. Everything
-          else — in-picker nuance, default, export, delete — lives on the detail page. */}
-      {group(t("personas.group_general"), personas.filter((p) => p.ships !== false && !["engineering", "security"].includes(p.group || "")))}
-      {group(t("personas.group_engineering"), personas.filter((p) => p.ships !== false && p.group === "engineering"))}
-      {group(t("personas.group_security"), personas.filter((p) => p.ships !== false && p.group === "security"))}
-
-      {unshipped.length > 0 && (
-        <>
-          <button
-            className={QUIET_ROW}
-            data-testid="unshipped-disclosure"
-            onClick={() => setShowUnshipped((v) => !v)}
-          >
-            <Icon
-              name="chevronRight"
-              size={12}
-              className={"transition-transform" + (showUnshipped ? " rotate-90" : "")}
-            />
-            <span>{t("personas.unshipped_row", { count: unshipped.length })}</span>
-            <span className="ml-auto text-faint text-meta">
-              {internal ? t("personas.internal_build") : t("personas.not_in_release")}
-            </span>
-          </button>
-          {showUnshipped && group(null, unshipped)}
-        </>
-      )}
+      {/* Head: type filter + install (install stays near the title, not under the list). */}
+      <div className="flex items-center gap-2 mt-4 mb-2" data-testid="persona-group-filter">
+        <div className="p3-seg" role="tablist" aria-label={t("personas.filter_aria")}>
+          {filterTabs.map((tab) => (
+            <button
+              key={tab.id}
+              role="tab"
+              type="button"
+              aria-pressed={groupFilter === tab.id}
+              data-testid={`persona-filter-${tab.id}`}
+              onClick={() => setGroupFilter(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <button
         ref={addRef as any}
-        className={QUIET_ROW}
+        className="w-full flex items-center gap-2 px-1 py-2 text-ui text-muted select-none"
         data-testid="install-disclosure"
         onClick={() => setShowInstall((v) => !v)}
       >
@@ -309,7 +325,7 @@ export function PersonasTab({
         </span>
       </button>
       {showInstall && (
-        <div className={CARD + " mt-1.5 p-4"}>
+        <div className={CARD + " mb-3 p-4"}>
           <div className="flex items-center gap-2">
             <SelectMenu
               className="w-40 shrink-0"
@@ -374,10 +390,10 @@ export function PersonasTab({
           </div>
         </div>
       )}
-      {msg && <div className="text-ui text-muted mt-2.5">{msg}</div>}
+      {msg && <div className="text-ui text-muted mb-3">{msg}</div>}
 
       {consent && consent.length > 0 && (
-        <div className="mt-4 space-y-2" data-testid="consent-review">
+        <div className="mb-4 space-y-2" data-testid="consent-review">
           {/* Trust first (owner design, 2026-08-11): the source warning leads; capabilities
               are a one-line summary with the exact tools under a collapsed chevron. A
               coworker runs no third-party code, so this list is complete — but a prompt
@@ -397,6 +413,37 @@ export function PersonasTab({
             />
           ))}
         </div>
+      )}
+
+      {/* One toggle per row (enable implies picker); ★ marks the default. Everything
+          else — in-picker nuance, default, export, delete — lives on the detail page. */}
+      {filteredShipped.length > 0
+        ? renderList(filteredShipped, "mt-1")
+        : !index.loading && (
+            <div className="text-ui text-muted px-1 py-3" data-testid="persona-filter-empty">
+              {t("personas.filter_empty")}
+            </div>
+          )}
+
+      {unshipped.length > 0 && (
+        <>
+          <button
+            className={QUIET_ROW}
+            data-testid="unshipped-disclosure"
+            onClick={() => setShowUnshipped((v) => !v)}
+          >
+            <Icon
+              name="chevronRight"
+              size={12}
+              className={"transition-transform" + (showUnshipped ? " rotate-90" : "")}
+            />
+            <span>{t("personas.unshipped_row", { count: unshipped.length })}</span>
+            <span className="ml-auto text-faint text-meta">
+              {internal ? t("personas.internal_build") : t("personas.not_in_release")}
+            </span>
+          </button>
+          {showUnshipped && renderList(unshipped)}
+        </>
       )}
     </div>
   );

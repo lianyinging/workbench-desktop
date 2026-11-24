@@ -7,7 +7,7 @@ import { signInWorkbench, test } from "./fixtures";
 async function openConnectors(page) {
   await page.goto("/");
   await page.getByTestId("account-row").click();
-  await page.getByRole("button", { name: "Connectors", exact: true }).click();
+  await page.getByTestId("account-menu").getByRole("button", { name: "Connectors", exact: true }).click();
 }
 
 async function signInAndConnectFirstWorkspace(page) {

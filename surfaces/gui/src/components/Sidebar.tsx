@@ -15,11 +15,12 @@ import {
 import type { SessionInfo } from "../types";
 import { isProjectScoped, shortPersonaName } from "../personaScope";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
-import { IconCategory2, IconTableShortcut } from "@tabler/icons-react";
+import { IconCategory2, IconLink, IconTableShortcut, IconUser } from "@tabler/icons-react";
 import { Icon, type IconName } from "./Icon";
 import { personaGlyph } from "./personaIcon";
 import { SearchModal } from "./SearchModal";
 import { LoginModal } from "./LoginModal";
+import type { CoworkerKitTab } from "./CoworkerKitView";
 import { clearLocalAccount, getLocalAccount, LOCAL_AUTH_CHANGED, type LocalAccount } from "../localAuth";
 import { baseName } from "../paths";
 import { FALLBACK_APP_VERSION, getAppVersion } from "../tauri";
@@ -167,8 +168,8 @@ interface Props {
   // Scheduled-band row click: open the Automations surface ON that automation (UX-023).
   onOpenAutomation: (id: string) => void;
   onOpenIndustryApps: () => void;
-  // Opens Settings on Personas — the hub for coworkers / skills / connectors.
-  onOpenCoworkerKit: () => void;
+  /** Opens the coworkers / skills / connectors marketplace on the given tab. */
+  onOpenCoworkerKit: (tab?: CoworkerKitTab) => void;
   onOpenIntegrations: () => void;
   onOpenAudit: () => void;
   onOpenInbox: () => void;
@@ -178,6 +179,8 @@ interface Props {
   scheduledActive: boolean;
   industryAppsActive: boolean;
   coworkerKitActive: boolean;
+  /** Which kit tab is showing when `coworkerKitActive` (drives the three nav highlights). */
+  coworkerKitTab?: CoworkerKitTab | null;
   integrationsActive: boolean;
   auditActive: boolean;
   inboxActive: boolean;
@@ -1189,20 +1192,47 @@ export function Sidebar(props: Props) {
         </button>
       </div>
 
-      {/* Coworkers · Skills · Connectors — jumps into Settings on the Personas tab. */}
-      <div className="px-2.5 mt-0.5">
-        <button
-          className={
-            "w-full flex items-center gap-2.5 px-2 py-2 rounded-[7px] text-body text-left hover:bg-chromeHover hover:text-ink " +
-            (props.coworkerKitActive ? "text-ink bg-chromeHover" : "text-muted")
-          }
-          data-testid="nav-coworker-kit"
-          onClick={props.onOpenCoworkerKit}
-        >
-          <IconCategory2 size={17} stroke={1.7} className="shrink-0" aria-hidden />
-          <span className="flex-1 truncate">{t("sidebar.coworker_kit")}</span>
-        </button>
-      </div>
+      {/* Coworkers / Skills / Connectors — three first-class nav rows into CoworkerKitView. */}
+      {(
+        [
+          {
+            id: "experts" as const,
+            testId: "nav-coworkers",
+            icon: IconUser,
+            label: t("sidebar.coworkers"),
+          },
+          {
+            id: "skills" as const,
+            testId: "nav-skills",
+            icon: IconCategory2,
+            label: t("sidebar.skills"),
+          },
+          {
+            id: "connectors" as const,
+            testId: "nav-connectors",
+            icon: IconLink,
+            label: t("sidebar.connectors"),
+          },
+        ] as const
+      ).map((item) => {
+        const ActiveIcon = item.icon;
+        const on = props.coworkerKitActive && (props.coworkerKitTab ?? "experts") === item.id;
+        return (
+          <div key={item.id} className="px-2.5 mt-0.5">
+            <button
+              className={
+                "w-full flex items-center gap-2.5 px-2 py-2 rounded-[7px] text-body text-left hover:bg-chromeHover hover:text-ink " +
+                (on ? "text-ink bg-chromeHover" : "text-muted")
+              }
+              data-testid={item.testId}
+              onClick={() => props.onOpenCoworkerKit(item.id)}
+            >
+              <ActiveIcon size={17} stroke={1.7} className="shrink-0" aria-hidden />
+              <span className="flex-1 truncate">{item.label}</span>
+            </button>
+          </div>
+        );
+      })}
 
       {/* Scroll area: Pinned band + the RECENT header (with group/filter control), then the body —
           grouped (per-persona accordion) or flat (chronological list). */}

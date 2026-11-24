@@ -42,7 +42,7 @@ type Props = {
   onOpenPersona?: (id: string) => void;
   onCreateSkill?: (description: string) => void;
   onConfigureConnector?: (name: string) => void;
-  /** Sidebar collapsed — show inline reveal beside the tab row (reference chrome). */
+  /** Sidebar collapsed — show inline reveal beside the title (reference chrome). */
   navCollapsed?: boolean;
   onToggleNav?: () => void;
 };
@@ -84,7 +84,12 @@ export function CoworkerKitView({
   const [mineOnly, setMineOnly] = useState(false);
   const [skillsManage, setSkillsManage] = useState(false);
 
-  // Reset search when switching tabs so placeholders stay honest.
+  // Sidebar can retarget an already-open kit surface (three separate nav rows).
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  // Reset search when switching sections so placeholders stay honest.
   useEffect(() => {
     setQuery("");
     setMineOnly(false);
@@ -97,6 +102,15 @@ export function CoworkerKitView({
       : tab === "skills"
         ? t("coworker_kit.search_skills")
         : t("coworker_kit.search_connectors");
+
+  const pageTitle =
+    tab === "experts"
+      ? t("sidebar.coworkers")
+      : tab === "skills"
+        ? t("sidebar.skills")
+        : t("sidebar.connectors");
+  const TitleIcon =
+    tab === "experts" ? IconUser : tab === "skills" ? IconCategory2 : IconLink;
 
   /* Vertical inset lives in CSS (web brand band / desktop traffic-light band). */
   const chromeInner = navCollapsed ? "px-4 max-w-none" : "px-7 max-w-5xl";
@@ -129,36 +143,17 @@ export function CoworkerKitView({
                   </span>
                 </>
               )}
-              <div className="flex items-center gap-1" role="tablist" aria-label={t("sidebar.coworker_kit")}>
-              {(
-                [
-                  { id: "experts" as const, icon: IconUser, label: t("coworker_kit.tab_experts") },
-                  { id: "skills" as const, icon: IconCategory2, label: t("coworker_kit.tab_skills") },
-                  { id: "connectors" as const, icon: IconLink, label: t("coworker_kit.tab_connectors") },
-                ] as const
-              ).map((item) => {
-                const ActiveIcon = item.icon;
-                const on = tab === item.id;
-                const flushLeft = item.id === "experts" && !navCollapsed;
-                return (
-                  <button
-                    key={item.id}
-                    role="tab"
-                    aria-selected={on}
-                    data-testid={`coworker-kit-tab-${item.id}`}
-                    className={
-                      "inline-flex items-center gap-1.5 h-8 rounded-lg text-body transition-colors " +
-                      (flushLeft ? "pl-0 pr-3" : "px-3") +
-                      (on ? " font-semibold text-ink" : " text-muted hover:text-ink")
-                    }
-                    onClick={() => setTab(item.id)}
-                  >
-                    <ActiveIcon size={18} stroke={1.7} aria-hidden />
-                    {item.label}
-                  </button>
-                );
-              })}
-              </div>
+              {/* Title only — 同事 / 技能 / 连接器 live as separate sidebar rows. */}
+              <h1
+                className={
+                  "inline-flex items-center gap-1.5 h-8 rounded-lg text-body font-semibold text-ink " +
+                  (navCollapsed ? "px-3" : "pl-0 pr-3")
+                }
+                data-testid={`coworker-kit-title-${tab}`}
+              >
+                <TitleIcon size={18} stroke={1.7} aria-hidden />
+                {pageTitle}
+              </h1>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap justify-end">
@@ -351,8 +346,13 @@ function ExpertsPane({
 
   return (
     <section>
-      {/* Tab label lives in sticky head — keep sort + tags only. */}
-      <div className="flex flex-wrap items-center justify-end gap-2 mb-3">
+      {/* Category chips (left) + sort (right) on one aligned row. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 mb-4">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {tags.map((id) => (
+            <Chip key={id} active={tag === id} onClick={() => setTag(id)} label={tagLabel(id)} />
+          ))}
+        </div>
         <SortPills
           value={sort}
           options={[
@@ -362,12 +362,6 @@ function ExpertsPane({
           ]}
           onChange={setSort}
         />
-      </div>
-
-      <div className="flex flex-wrap gap-1.5 mb-4">
-        {tags.map((id) => (
-          <Chip key={id} active={tag === id} onClick={() => setTag(id)} label={tagLabel(id)} />
-        ))}
       </div>
 
       {loading ? (
@@ -573,8 +567,24 @@ function SkillsPane({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <h2 className="text-heading font-semibold">{t("coworker_kit.recommended")}</h2>
+      <h2 className="text-heading font-semibold mb-3">{t("coworker_kit.recommended")}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 mb-4">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {tags.map((id) => (
+            <Chip
+              key={id}
+              active={tag === id}
+              onClick={() => setTag(id)}
+              label={
+                id === "all"
+                  ? t("coworker_kit.tag_all")
+                  : id === "global"
+                    ? t("coworker_kit.tag_global_scope")
+                    : t("coworker_kit.tag_project_scope")
+              }
+            />
+          ))}
+        </div>
         <SortPills
           value={sort}
           options={[
@@ -585,23 +595,6 @@ function SkillsPane({
           ]}
           onChange={setSort}
         />
-      </div>
-
-      <div className="flex flex-wrap gap-1.5 mb-4">
-        {tags.map((id) => (
-          <Chip
-            key={id}
-            active={tag === id}
-            onClick={() => setTag(id)}
-            label={
-              id === "all"
-                ? t("coworker_kit.tag_all")
-                : id === "global"
-                  ? t("coworker_kit.tag_global_scope")
-                  : t("coworker_kit.tag_project_scope")
-            }
-          />
-        ))}
       </div>
 
       {byTag.length === 0 ? (
@@ -820,7 +813,7 @@ function Chip({ active, onClick, label }: { active: boolean; onClick: () => void
     <button
       type="button"
       className={
-        "px-3 py-1.5 rounded-full text-ui border " +
+        "h-8 inline-flex items-center px-3 rounded-full text-ui border " +
         (active
           ? "bg-chromeHover border-lineStrong text-ink font-medium"
           : "bg-transparent border-transparent text-muted hover:text-ink")
@@ -843,13 +836,13 @@ function SortPills<T extends string>({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="inline-flex rounded-lg border border-line bg-panel p-0.5 text-ui">
+    <div className="inline-flex items-center h-8 rounded-lg border border-line bg-panel p-0.5 text-ui shrink-0">
       {options.map(([key, label]) => (
         <button
           key={key}
           type="button"
           className={
-            "px-3 py-1.5 rounded-md " +
+            "h-full inline-flex items-center px-3 rounded-md " +
             (value === key ? "bg-chromeHover text-ink font-medium" : "text-muted hover:text-ink")
           }
           onClick={() => onChange(key)}
