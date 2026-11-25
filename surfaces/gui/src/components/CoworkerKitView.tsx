@@ -34,6 +34,7 @@ import { ConnectorsSection } from "./connectors/ConnectorsSection";
 import { Icon } from "./Icon";
 import { PersonaGlyph } from "./personaIcon";
 import { SkillsTab } from "./SkillsTab";
+import { loadCoworkersCatalog, syncAccessibleCoworkerPackages } from "../coworkers-catalog";
 
 export type CoworkerKitTab = "experts" | "skills" | "connectors";
 
@@ -308,7 +309,9 @@ function ExpertsPane({
   const [tag, setTag] = useState<string>("all");
 
   const reload = () =>
-    getPersonasIndex()
+    loadCoworkersCatalog({ force: true })
+      .then(() => syncAccessibleCoworkerPackages())
+      .then(() => getPersonasIndex())
       .then((r) => setPersonas(r.personas.filter((p) => p.ships !== false)))
       .catch(() => setPersonas([]))
       .finally(() => setLoading(false));

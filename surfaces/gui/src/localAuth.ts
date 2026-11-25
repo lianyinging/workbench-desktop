@@ -115,5 +115,11 @@ export async function loginWithPassword(username: string, password: string): Pro
   void import("./industry-apps").then(({ loadIndustryAppsCatalog }) =>
     loadIndustryAppsCatalog({ force: true }),
   );
+  void import("./coworkers-catalog").then(
+    ({ loadCoworkersCatalog, syncAccessibleCoworkerPackages, loadMcpAccess, ensureOpcMcpProxy }) => {
+      void loadCoworkersCatalog({ force: true }).then(() => syncAccessibleCoworkerPackages());
+      void loadMcpAccess({ force: true }).then(() => ensureOpcMcpProxy());
+    },
+  );
   return account;
 }

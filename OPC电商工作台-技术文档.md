@@ -8,28 +8,29 @@
 ## 1. 工程结构
 
 ```
-opc-电商工作台/
-├── opc-电商-后台管理前端/          # Vue3 + TDesign 管理端（独立工程）
-├── opc电商-后端服务/
-│   └── ruoyi-tdesign-main/         # Spring Boot 后端（RuoYi-TDesign）
-│       ├── ruoyi-admin/            # 启动模块（端口 9080）
-│       ├── ruoyi-common/           # 公共组件
-│       ├── ruoyi-modules/          # 业务模块（system/job/workflow/...）
-│       ├── ruoyi-extend/           # 扩展（监控 / SnailJob，默认关闭）
-│       └── script/sql/mysql/       # MySQL 初始化脚本
-└── opc电商-桌面端/
-    └── cm-opc-worker/              # OpcWorkbench 桌面端（本仓库内源码）
-        ├── coworker/               # Python agent 引擎、连接器、自动化调度
-        ├── surfaces/gui/           # React UI + Tauri 2 壳
-        ├── packaging/              # 开发引导 / DMG / Windows 打包
-        ├── docs/                   # 桌面端设计与部署文档
-        └── tests/                  # 后端测试
+WorkBench_工作台/
+├── WorkBench_管理端_ui_tdesign/    # Vue3 + TDesign 管理端（现网）
+├── WorkBench_管理端_ui_element/    # Vue3 + Element Plus 管理端（迁移中）
+├── WorkBench_管理端_service/       # Spring Boot 后端（RuoYi-Vue-Plus）
+│   ├── ruoyi-admin/                # 启动模块（端口 9080）
+│   ├── ruoyi-common/
+│   ├── ruoyi-modules/
+│   ├── ruoyi-extend/
+│   └── script/sql/mysql/
+└── WorkBench_桌面端/
+    └── cm-opc-worker/              # OpcWorkbench 桌面端
+        ├── coworker/
+        ├── surfaces/gui/
+        ├── packaging/
+        ├── docs/
+        └── tests/
 ```
 
 | 端 | 技术栈 | 本地地址 |
 |----|--------|----------|
 | 后端 | JDK 17、Spring Boot 3.5、Sa-Token、MyBatis-Plus、Redis | `http://localhost:9080` |
-| 管理前端 | Node ≥ 22、Vue3、Vite6、TDesign、Pinia | `http://localhost:9002` |
+| 管理前端 TDesign | Node ≥ 22、Vue3、Vite、TDesign、Pinia | `http://localhost:9002` |
+| 管理前端 Element | Node ≥ 22、Vue3、Vite、Element Plus（plus-ui） | `http://localhost:9003` |
 | 桌面端 GUI | Node ≥ 20、React 18、Vite5、Tailwind、Tauri 2 | `http://127.0.0.1:1420`（浏览器开发） |
 | 桌面端引擎 | Python ≥ 3.10、FastAPI / uvicorn（`coworker.server`） | `http://127.0.0.1:8765` |
 
@@ -39,7 +40,7 @@ opc-电商工作台/
 
 配置文件：
 
-`opc电商-后端服务/ruoyi-tdesign-main/ruoyi-admin/src/main/resources/application-dev.yml`
+`WorkBench_管理端_service/ruoyi-admin/src/main/resources/application-dev.yml`
 
 Maven 默认激活 `dev` 环境，直接启动会加载上述文件。
 
@@ -109,7 +110,7 @@ jdbc:mysql://<MYSQL_HOST>:3306/opc_admin?useUnicode=true&characterEncoding=utf8&
 MYSQL=/usr/local/mysql/bin/mysql
 HOST=<MYSQL_HOST>
 USER=<MYSQL_USER>
-SQL_DIR="opc电商-后端服务/ruoyi-tdesign-main/script/sql/mysql"
+SQL_DIR="WorkBench_管理端_service/script/sql/mysql"
 
 $MYSQL -h $HOST -P 3306 -u "$USER" -p'<MYSQL_PASSWORD>' --default-character-set=utf8mb4 opc_admin < "$SQL_DIR/ry_vue_1.X.sql"
 $MYSQL -h $HOST -P 3306 -u "$USER" -p'<MYSQL_PASSWORD>' --default-character-set=utf8mb4 opc_admin < "$SQL_DIR/ry_job.sql"
@@ -131,7 +132,7 @@ $MYSQL -h $HOST -P 3306 -u "$USER" -p'<MYSQL_PASSWORD>' --default-character-set=
 ### 4.2 启动后端
 
 ```bash
-cd "opc电商-后端服务/ruoyi-tdesign-main"
+cd "WorkBench_管理端_service"
 
 # 默认 profile = dev（已配置远程 MySQL / Redis）
 mvn clean install -DskipTests
@@ -155,7 +156,7 @@ IDEA 可直接运行主类：
 ### 4.3 启动管理前端
 
 ```bash
-cd "opc-电商-后台管理前端"
+cd "WorkBench_管理端_ui_tdesign"
 
 yarn install
 # 或：npm install --registry=https://registry.npmmirror.com
@@ -192,7 +193,7 @@ yarn dev
 
 ## 5. 桌面端（OpcWorkbench）
 
-桌面端源码位于 `opc电商-桌面端/cm-opc-worker/`：本地 Python agent server + React GUI，可选 Tauri 原生壳。应用显示名 **OpcWorkbench**（`productName` / 侧栏品牌）。
+桌面端源码位于 `WorkBench_桌面端/cm-opc-worker/`：本地 Python agent server + React GUI，可选 Tauri 原生壳。应用显示名 **OpcWorkbench**（`productName` / 侧栏品牌）。
 
 ### 5.1 前置条件
 
@@ -203,7 +204,7 @@ yarn dev
 ### 5.2 一次引导
 
 ```bash
-cd "opc电商-桌面端/cm-opc-worker"
+cd "WorkBench_桌面端/cm-opc-worker"
 bash packaging/setup_dev_env.sh   # 创建 .venv 并安装 Python 依赖
 ```
 
@@ -212,14 +213,14 @@ bash packaging/setup_dev_env.sh   # 创建 .venv 并安装 Python 依赖
 终端 1 — agent server：
 
 ```bash
-cd "opc电商-桌面端/cm-opc-worker"
+cd "WorkBench_桌面端/cm-opc-worker"
 .venv/bin/python -m coworker.server.run --cwd ~ --port 8765
 ```
 
 终端 2 — GUI：
 
 ```bash
-cd "opc电商-桌面端/cm-opc-worker/surfaces/gui"
+cd "WorkBench_桌面端/cm-opc-worker/surfaces/gui"
 npm install
 npm run dev          # http://127.0.0.1:1420（strictPort）
 ```
@@ -229,7 +230,7 @@ npm run dev          # http://127.0.0.1:1420（strictPort）
 ### 5.4 Tauri 桌面壳
 
 ```bash
-cd "opc电商-桌面端/cm-opc-worker/surfaces/gui"
+cd "WorkBench_桌面端/cm-opc-worker/surfaces/gui"
 npm run tauri dev    # 壳自行拉起并监管 local server
 ```
 

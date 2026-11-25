@@ -8,6 +8,7 @@ import { platformOS } from "./tauri";
 import { initI18n } from "./i18n";
 import { startAdminPresence } from "./adminPresence";
 import { loadIndustryAppsCatalog } from "./industry-apps";
+import { loadCoworkersCatalog } from "./coworkers-catalog";
 import "./tailwind.css";
 import "./styles.css";
 
@@ -19,6 +20,8 @@ document.documentElement.dataset.platform = platformOS();
 startAdminPresence();
 // Industry apps catalog (public apps shown without login).
 void loadIndustryAppsCatalog();
+// Coworker catalog (package sync runs after login only).
+void loadCoworkersCatalog();
 
 // A file dropped OUTSIDE a drop target (the composer) must never navigate the webview to the
 // file itself — the browser/WKWebView default. Drop targets stopPropagation-free preventDefault
