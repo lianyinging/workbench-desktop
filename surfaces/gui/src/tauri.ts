@@ -161,6 +161,113 @@ export function openExternal(url: string): void {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+// --- System notifications (macOS Notification Center / Windows Action Center) ---
+// Wired via tauri-plugin-notification (`notification:default`). Browser falls back to
+// the Web Notification API when available.
+
+export type SystemNotificationOptions = {
+  title: string;
+  body?: string;
+};
+
+const notificationApi = () => (globalThis as any).__TAURI__?.notification;
+
+/** Whether OS notification permission is already granted. */
+export async function isNotificationPermissionGranted(): Promise<boolean> {
+  const api = notificationApi();
+  if (api?.isPermissionGranted) {
+    try {
+      return !!(await api.isPermissionGranted());
+    } catch {
+      /* fall through */
+    }
+  }
+  if (isTauri()) {
+    const tauri = (globalThis as any).__TAURI__;
+    try {
+      return !!(await tauri.core.invoke("plugin:notification|is_permission_granted"));
+    } catch {
+      /* fall through */
+    }
+  }
+  return typeof Notification !== "undefined" && Notification.permission === "granted";
+}
+
+/** Ask the OS for notification permission. Returns true when granted. */
+export async function requestNotificationPermission(): Promise<boolean> {
+  const api = notificationApi();
+  if (api?.requestPermission) {
+    try {
+      const result = await api.requestPermission();
+      return result === "granted" || result === true;
+    } catch {
+      /* fall through */
+    }
+  }
+  if (isTauri()) {
+    const tauri = (globalThis as any).__TAURI__;
+    try {
+      const result = await tauri.core.invoke("plugin:notification|request_permission");
+      return result === "granted";
+    } catch {
+      /* fall through */
+    }
+  }
+  if (typeof Notification !== "undefined" && Notification.permission === "default") {
+    try {
+      return (await Notification.requestPermission()) === "granted";
+    } catch {
+      return false;
+    }
+  }
+  return typeof Notification !== "undefined" && Notification.permission === "granted";
+}
+
+/**
+ * Show a system notification (macOS / Windows). Requests permission when needed.
+ * Soft-fails when not in the desktop app or when permission is denied.
+ */
+export async function showSystemNotification(opts: SystemNotificationOptions): Promise<boolean> {
+  const title = (opts.title || "").trim();
+  if (!title) return false;
+  const body = opts.body?.trim() || undefined;
+  const payload = body ? { title, body } : { title };
+
+  let granted = await isNotificationPermissionGranted();
+  if (!granted) granted = await requestNotificationPermission();
+  if (!granted) return false;
+
+  const api = notificationApi();
+  if (api?.sendNotification) {
+    try {
+      await api.sendNotification(payload);
+      return true;
+    } catch {
+      /* fall through */
+    }
+  }
+
+  if (isTauri()) {
+    const tauri = (globalThis as any).__TAURI__;
+    try {
+      await tauri.core.invoke("plugin:notification|notify", payload);
+      return true;
+    } catch {
+      /* fall through */
+    }
+  }
+
+  if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+    try {
+      new Notification(title, body ? { body } : undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /**
  * Subscribe to macOS native fullscreen. In fullscreen the overlay traffic lights leave the
  * content edge, so the SPA drops the 84px brand inset (see `.is-fullscreen` in styles.css).

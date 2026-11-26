@@ -93,6 +93,9 @@ export function LoginModal({
               onChange={(e) => setUsername(e.target.value)}
               placeholder={t("login.username_placeholder")}
               autoComplete="username"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
               data-testid="login-username"
               disabled={busy}
             />
@@ -107,6 +110,9 @@ export function LoginModal({
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={t("login.password_placeholder")}
                 autoComplete="current-password"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
                 data-testid="login-password"
                 disabled={busy}
               />

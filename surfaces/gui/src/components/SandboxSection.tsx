@@ -238,13 +238,16 @@ export function SandboxSection({ machine, onProviderChanged }: { machine?: Machi
             getSandboxSettings(mid).then(setCfg).catch(() => {});
             if (s.status === "done" && !notifiedRef.current) {
               notifiedRef.current = true;
-              try {
-                if ("Notification" in window && Notification.permission === "granted") {
-                  new Notification(t("settingsx.sandbox.notify_title"), { body: t("settingsx.sandbox.notify_body") });
-                }
-              } catch {
-                /* notifications are a courtesy */
-              }
+              void import("../tauri")
+                .then(({ showSystemNotification }) =>
+                  showSystemNotification({
+                    title: t("settingsx.sandbox.notify_title"),
+                    body: t("settingsx.sandbox.notify_body"),
+                  }),
+                )
+                .catch(() => {
+                  /* notifications are a courtesy */
+                });
             }
           }
         })
@@ -254,11 +257,9 @@ export function SandboxSection({ machine, onProviderChanged }: { machine?: Machi
   }, [job?.status, mid]); // eslint-disable-line react-hooks/exhaustive-deps
   const startJob = async () => {
     notifiedRef.current = false;
-    try {
-      if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
-    } catch {
-      /* ignore */
-    }
+    void import("../tauri")
+      .then(({ requestNotificationPermission }) => requestNotificationPermission())
+      .catch(() => {});
     const s = await startSandboxSetup(mid).catch(() => null);
     if (s) setJob(s);
   };

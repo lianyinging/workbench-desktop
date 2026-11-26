@@ -26,6 +26,8 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 # Opens web links in the default browser (openExternal in src/tauri.ts).
 tauri-plugin-opener = "2"
+# OS notification center (macOS / Windows / Linux).
+tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
