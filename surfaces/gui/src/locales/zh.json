@@ -212,6 +212,7 @@
     "pdf_unreadable": "已跳过 {{name}} —— {{error}}",
     "send_approvals_to_inbox": "将审批请求发送到收件箱",
     "starting_transcribe": "正在转写…",
+    "coworker_current": "当前同事：{{name}}",
     "model": {
       "connect": "连接模型",
       "none": "无模型",
@@ -628,6 +629,7 @@
       "mode_dangerous_warning": "危险地绕过审批已开启。不会再为你停下。"
     },
     "jump_to_latest": "跳到最新",
+    "ask_handoff": "正在打开「{{name}}」…",
     "waiting_for_agent": "正在等待 agent…",
     "compacting_context": "正在压缩上下文…",
     "preparing_sandbox": "正在为此会话准备沙箱…",
@@ -757,6 +759,8 @@
     "sort_usage": "使用量",
     "sort_installs": "安装量",
     "tag_all": "全部",
+    "category_system": "系统自带",
+    "category_local_installed": "我安装的",
     "tag_global_scope": "全局",
     "tag_project_scope": "项目",
     "featured_skills": "精选技能",
@@ -2130,6 +2134,7 @@
     "delete_tip": "删除这条记忆"
   },
   "setup": {
+    "coworker_locked": "已从问一问选定，不可切换",
     "import_coworker": "导入同事…",
     "manage_coworkers": "管理同事…",
     "choose_folder": "选择文件夹",

@@ -112,6 +112,10 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
         });
       }
     } else if (m.role === "notice") {
+      // Mode tips are composer chrome, not dialogue — skip on replay too.
+      if (m.kind === "mode_notice" || m.kind === "mode_switch") {
+        continue;
+      }
       // Persisted markers (engine `_append_notice`): error/interrupted/model-switch survive
       // reload exactly like the live view rendered them. An error notice is retriable —
       // the Transcript only offers the button when it's the transcript tail.
@@ -148,28 +152,11 @@ export function itemsFromMessages(messages: ConversationMessage[]): Item[] {
                           m.text || "Auto-approve paused for the rest of this turn.",
                         ),
                       }
-                    : m.kind === "mode_notice"
-                      ? // The once-per-session Auto-Approve explainer, in place forever.
-                        {
-                          kind: "notice",
-                          tone: "info",
-                          title: localizeServerNotice(
-                            (m as any).title || "Auto-approve is on.",
-                            "app.notice.mode_auto_approve_on",
-                          ),
-                          text: localizeServerNotice(m.text || ""),
-                        }
-                      : m.kind === "mode_switch"
-                        ? {
-                            kind: "notice",
-                            tone: "info",
-                            text: localizeServerNotice(m.text || ""),
-                          }
-                  : m.kind === "truncated"
-                          ? // OPE-171: the turn stopped after repeated output-limit cut-offs with no
-                            // action. Retriable like an error: a fresh attempt usually acts.
-                            { kind: "notice", tone: "warn", text: m.text || "Stopped: reply cut off at the output-token limit.", retriable: true }
-                          : { kind: "notice", tone: "warn", text: "Error: " + (m.text || "unknown"), retriable: true },
+                      : m.kind === "truncated"
+                        ? // OPE-171: the turn stopped after repeated output-limit cut-offs with no
+                          // action. Retriable like an error: a fresh attempt usually acts.
+                          { kind: "notice", tone: "warn", text: m.text || "Stopped: reply cut off at the output-token limit.", retriable: true }
+                        : { kind: "notice", tone: "warn", text: "Error: " + (m.text || "unknown"), retriable: true },
       );
     }
     if (m.role === "tool" && m._display?.team_created) {

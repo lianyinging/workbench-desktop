@@ -214,6 +214,7 @@
     "pdf_unreadable": "{{name}} skipped — {{error}}",
     "send_approvals_to_inbox": "Send approvals to the Inbox",
     "starting_transcribe": "Transcribing…",
+    "coworker_current": "Current coworker: {{name}}",
     "model": {
       "connect": "Connect a model",
       "none": "No model",
@@ -648,6 +649,7 @@
       "mode_dangerous_warning": "Dangerously bypass approvals is on. Nothing will stop for you."
     },
     "jump_to_latest": "Jump to latest",
+    "ask_handoff": "Opening 「{{name}}」…",
     "waiting_for_agent": "Waiting for agent...",
     "compacting_context": "Compacting context…",
     "preparing_sandbox": "Preparing the sandbox for this session…",
@@ -777,6 +779,8 @@
     "sort_usage": "Usage",
     "sort_installs": "Installs",
     "tag_all": "All",
+    "category_system": "Built-in",
+    "category_local_installed": "Installed by me",
     "tag_global_scope": "Global",
     "tag_project_scope": "Project",
     "featured_skills": "Featured skills",
@@ -2177,6 +2181,7 @@
     "delete_tip": "Delete this memory"
   },
   "setup": {
+    "coworker_locked": "Chosen via Ask — switching locked for this draft",
     "import_coworker": "Import coworker…",
     "manage_coworkers": "Manage coworkers…",
     "choose_folder": "Choose folder",

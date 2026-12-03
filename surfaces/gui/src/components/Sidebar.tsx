@@ -1150,8 +1150,8 @@ export function Sidebar(props: Props) {
       )}
 
       {/* New session: a quiet nav row like its siblings (UX-040 — the filled accent block
-          shouted over the whole panel). The coworker pick lives in the composer's setup
-          row (UX-029); this starts the last-used persona. */}
+          shouted over the whole panel). Always starts the default coworker; drafts do
+          not offer a coworker switcher. */}
       <div className={"px-2.5 " + (props.desktopOverlay ? "pt-0.5" : "pt-1")}>
         <button
           className="w-full flex items-center gap-2.5 px-2 py-2 rounded-[7px] text-body text-left font-medium text-ink hover:bg-chromeHover"

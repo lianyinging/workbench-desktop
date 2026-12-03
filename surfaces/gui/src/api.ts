@@ -1629,6 +1629,8 @@ export interface Persona {
   group?: string; // "general" | "security"
   version?: string;
   installed_at?: string;
+  /** Manifest team role: lead | worker | absent(=solo). */
+  team?: "lead" | "worker" | string | null;
   // Ordered allowed models (spec §4). Empty/absent = any model. `models_available` =
   // the entries THIS machine can run (its keys, its Ollama), annotated by the server.
   models?: string[];

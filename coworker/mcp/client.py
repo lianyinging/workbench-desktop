@@ -26,6 +26,10 @@ from .config import MCPServerDef
 
 _STDERR_TAIL_LINES = 20
 _STDERR_TAIL_CHARS = 1500
+# OPC / remote HTTP gateways can take several seconds for tools/list; without a
+# ceiling, a stuck streamable session holds「测试中」forever and blocks others
+# (ensure used to keep the global lock for the whole connect).
+_HTTP_CONNECT_TIMEOUT_S = 60.0
 
 
 def _read_tail(errfile: Optional[IO[str]]) -> Optional[str]:
@@ -44,10 +48,28 @@ def _read_tail(errfile: Optional[IO[str]]) -> Optional[str]:
 
 
 class _Conn:
-    def __init__(self, session: ClientSession, tools: list[Any]) -> None:
+    def __init__(
+        self,
+        session: ClientSession,
+        tools: list[Any],
+        *,
+        fingerprint: Optional[str] = None,
+        owner_name: str = "",
+    ) -> None:
         self.session = session
         self.tools = tools  # list[mcp.types.Tool]
         self.shutdown = asyncio.Event()
+        self.fingerprint = fingerprint
+        self.owner_name = owner_name  # the server name whose _serve owns the transport
+
+
+def _http_fingerprint(server: MCPServerDef) -> Optional[str]:
+    """Same URL+Authorization → one Streamable HTTP session (OPC aliases)."""
+    if server.transport != "http" or not server.url:
+        return None
+    headers = server.headers or {}
+    auth = headers.get("Authorization") or headers.get("authorization") or ""
+    return f"{server.url}\n{auth}"
 
 
 class MCPManager:
@@ -56,6 +78,8 @@ class MCPManager:
     def __init__(self, secrets: Any = None) -> None:
         self._conns: dict[str, _Conn] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        self._http_by_fp: dict[str, _Conn] = {}
+        self._http_inflight: dict[str, asyncio.Future] = {}
         self._stderr_tails: dict[str, str] = {}
         self._lock = asyncio.Lock()
         # SecretStore for OAuth servers' token persistence (mcp/oauth.py); lazy default
@@ -69,18 +93,92 @@ class MCPManager:
         the browser sign-in flow; the default refuses it — stored tokens and silent
         refresh still work, but a server that insists on re-authorization raises
         InteractiveAuthRequired instead of hijacking the user's browser.
+
+        The lock only covers bookkeeping: waiting for the transport must happen
+        outside it, otherwise one hung HTTP server freezes every other Test/connect
+        (and the UI chip stays on「测试中」).
+
+        HTTP servers that share URL+Authorization (OPC `opc-gateway` / `股票` / …)
+        reuse one Streamable session instead of opening N parallel connects.
         """
+        fp = _http_fingerprint(server)
+        wait_fp: asyncio.Future | None = None
+        ready: asyncio.Future | None = None
         async with self._lock:
             existing = self._conns.get(server.name)
             if existing is not None:
                 return existing
-            ready: asyncio.Future = asyncio.get_running_loop().create_future()
-            self._tasks[server.name] = asyncio.create_task(
-                self._serve(server, ready, interactive=interactive)
-            )
-            conn = await ready  # propagates connection errors
-            self._conns[server.name] = conn
+            if fp and fp in self._http_by_fp:
+                shared = self._http_by_fp[fp]
+                self._conns[server.name] = shared
+                return shared
+            if fp and fp in self._http_inflight:
+                wait_fp = self._http_inflight[fp]
+            else:
+                in_flight = self._tasks.get(server.name)
+                if in_flight is not None:
+                    wait_fp = None  # fall through to name-based wait below
+                else:
+                    ready = asyncio.get_running_loop().create_future()
+                    if fp:
+                        self._http_inflight[fp] = ready
+                    self._tasks[server.name] = asyncio.create_task(
+                        self._serve(
+                            server, ready, interactive=interactive, fingerprint=fp
+                        )
+                    )
+
+        if wait_fp is not None:
+            try:
+                if server.transport == "http":
+                    conn = await asyncio.wait_for(asyncio.shield(wait_fp), timeout=_HTTP_CONNECT_TIMEOUT_S)
+                else:
+                    conn = await wait_fp
+            except Exception:
+                return await self.ensure(server, interactive=interactive)
+            async with self._lock:
+                self._conns[server.name] = conn
             return conn
+
+        if ready is None:
+            # Name-level in-flight without fingerprint sharing.
+            in_flight = self._tasks.get(server.name)
+            if in_flight is not None:
+                try:
+                    await in_flight
+                except Exception:
+                    pass
+                return await self.ensure(server, interactive=interactive)
+            return await self.ensure(server, interactive=interactive)
+
+        try:
+            if server.transport == "http":
+                conn = await asyncio.wait_for(ready, timeout=_HTTP_CONNECT_TIMEOUT_S)
+            else:
+                conn = await ready
+        except asyncio.TimeoutError:
+            task = self._tasks.get(server.name)
+            if task is not None:
+                task.cancel()
+            if fp:
+                async with self._lock:
+                    self._http_inflight.pop(fp, None)
+            raise TimeoutError(
+                f"MCP server '{server.name}' connect timed out after "
+                f"{int(_HTTP_CONNECT_TIMEOUT_S)}s"
+            )
+        except Exception:
+            if fp:
+                async with self._lock:
+                    self._http_inflight.pop(fp, None)
+            raise
+        async with self._lock:
+            self._conns[server.name] = conn
+            if conn.fingerprint:
+                self._http_by_fp[conn.fingerprint] = conn
+            if fp:
+                self._http_inflight.pop(fp, None)
+        return conn
 
     async def tools(self, server: MCPServerDef) -> list[Any]:
         return (await self.ensure(server)).tools
@@ -98,14 +196,18 @@ class MCPManager:
                 conn.tools = list(listed.tools)
                 return conn
             except Exception:
+                fp = conn.fingerprint
+                owner = conn.owner_name or server.name
                 conn.shutdown.set()
-                task = self._tasks.pop(server.name, None)
+                task = self._tasks.pop(owner, None)
                 if task is not None:
                     try:
                         await asyncio.wait_for(asyncio.shield(task), timeout=5)
                     except Exception:
                         task.cancel()
-                self._conns.pop(server.name, None)  # _serve pops too; belt and braces
+                self._conns.pop(server.name, None)
+                if fp:
+                    self._http_by_fp.pop(fp, None)
         return await self.ensure(server, interactive=interactive)
 
     def last_stderr(self, name: str) -> Optional[str]:
@@ -131,10 +233,17 @@ class MCPManager:
                 task.cancel()
         self._conns.clear()
         self._tasks.clear()
+        self._http_by_fp.clear()
+        self._http_inflight.clear()
 
     # -- per-server lifecycle (one task owns enter+exit) ------------------------
     async def _serve(
-        self, server: MCPServerDef, ready: asyncio.Future, *, interactive: bool = False
+        self,
+        server: MCPServerDef,
+        ready: asyncio.Future,
+        *,
+        interactive: bool = False,
+        fingerprint: Optional[str] = None,
     ) -> None:
         errfile = None
         try:
@@ -184,8 +293,15 @@ class MCPManager:
                 session = await stack.enter_async_context(ClientSession(read, write))
                 await session.initialize()
                 listed = await session.list_tools()
-                conn = _Conn(session, list(listed.tools))
+                conn = _Conn(
+                    session,
+                    list(listed.tools),
+                    fingerprint=fingerprint,
+                    owner_name=server.name,
+                )
                 self._stderr_tails.pop(server.name, None)
+                if fingerprint:
+                    self._http_by_fp[fingerprint] = conn
                 if not ready.done():
                     ready.set_result(conn)
                 await conn.shutdown.wait()
@@ -201,8 +317,17 @@ class MCPManager:
                     errfile.close()
                 except OSError:
                     pass
-            self._conns.pop(server.name, None)
+            # Drop every alias that pointed at this transport.
+            for name, c in list(self._conns.items()):
+                if c.owner_name == server.name or (
+                    fingerprint and c.fingerprint == fingerprint
+                ):
+                    self._conns.pop(name, None)
+            if fingerprint:
+                self._http_by_fp.pop(fingerprint, None)
+                self._http_inflight.pop(fingerprint, None)
             self._tasks.pop(server.name, None)
+            self._conns.pop(server.name, None)
 
 
 def _result_payload(result: Any) -> Any:

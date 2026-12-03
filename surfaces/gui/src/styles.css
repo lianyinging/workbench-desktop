@@ -300,6 +300,55 @@ body {
   padding-bottom: 0;
 }
 
+/* Category chip strip: keep scroll, hide scrollbar (arrows only). */
+.coworker-kit-chip-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.coworker-kit-chip-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Edge fade + overlay arrows (arrows sit inside fade so layout width stays stable). */
+.coworker-kit-scroll-fade {
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 28px;
+  z-index: 1;
+}
+.coworker-kit-scroll-fade--right {
+  right: 0;
+  background: linear-gradient(to right, transparent, rgb(var(--panel-rgb)));
+}
+.coworker-kit-scroll-fade--left {
+  left: 0;
+  background: linear-gradient(to left, transparent, rgb(var(--panel-rgb)));
+}
+.coworker-kit-scroll-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 20px;
+  height: 20px;
+  margin-top: -10px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+}
+.coworker-kit-scroll-arrow:hover {
+  color: var(--ink);
+  background: var(--chrome-hover, var(--panel));
+}
+.coworker-kit-scroll-arrow--left { left: 4px; }
+.coworker-kit-scroll-arrow--right { right: 4px; }
+
 /* ---------- collapsible left nav (⌘B + hover-peek) ---------- */
 /* Collapsed: the grid column goes to 0 so the content reclaims the width; the sidebar slides
    off-screen. Hovering the left edge (.nav-hover-zone) adds .nav-peek, floating it back OVER the

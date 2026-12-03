@@ -8,10 +8,11 @@ import {
   type RecentWorkspace,
 } from "../api";
 import { chooseFolder } from "../tauri";
-import { fullPersonaName } from "../personaScope";
+import { coworkerDisplayName } from "../personaScope";
 import { baseName } from "../paths";
 import { Icon } from "./Icon";
 import { MachineFolderDialog } from "./MachineFolderDialog";
+import { getCachedCoworkers } from "../coworkers-catalog";
 
 // UX-029: the session-setup row — per-SESSION choices (coworker + folder) in their own
 // quiet chip row above the composer, a different species from the per-MESSAGE controls
@@ -22,6 +23,10 @@ import { MachineFolderDialog } from "./MachineFolderDialog";
 interface Props {
   personas: Persona[] | null;
   agent: string;
+  /** Prefer admin-catalog display name when set (avoids raw personaKey on chip). */
+  coworkerLabel?: string;
+  /** Draft coworker is fixed (default / 「问一问」) — hide the switcher chip. */
+  coworkerLocked?: boolean;
   // The folder chip renders only for personas that work in a folder (Chat hides it).
   showFolder: boolean;
   // The user's explicit folder pick for this draft, if any (never a temporary dir's path).
@@ -66,13 +71,30 @@ export function SessionSetupRow(props: Props) {
   const [machineDialog, setMachineDialog] = useState(false);
   const [recents, setRecents] = useState<RecentWorkspace[] | null>(null);
   const [error, setError] = useState("");
-  const personas = (props.personas || []).filter((p) => p.enabled);
+  // Workers stay staffable for leads but out of the draft picker (same as marketplace).
+  const personas = (props.personas || []).filter((p) => {
+    if (!p.enabled) return false;
+    const team = (p.team || "").trim().toLowerCase();
+    if (team === "worker") return false;
+    if (/-worker$/i.test(p.id)) return false;
+    if (/工人$/.test((p.name || "").trim())) return false;
+    return true;
+  });
   const current = personas.find((p) => p.id === props.agent);
   const machines = props.machines || [];
   const currentMachine = machines.find((m) => m.id === props.machine) || null;
+  const catalogName = (getCachedCoworkers() ?? []).find((c) => c.personaKey === props.agent)?.name;
+  const currentLabel =
+    props.coworkerLabel?.trim() ||
+    coworkerDisplayName({
+      id: props.agent,
+      personaName: current?.name,
+      catalogName,
+    });
 
   const toggle = (menu: "coworker" | "folder" | "machine") => {
     setError("");
+    if (menu === "coworker" && props.coworkerLocked) return;
     if (menu === "folder" && currentMachine) {
       // The folder lives on the machine: no menu, the path dialog.
       setOpenMenu(null);
@@ -108,7 +130,7 @@ export function SessionSetupRow(props: Props) {
       {openMenu && <div className="fixed inset-0 z-20" onClick={() => setOpenMenu(null)} />}
       {machineDialog && currentMachine && (
         <MachineFolderDialog
-          coworkerName={fullPersonaName(current?.name, props.agent)}
+          coworkerName={currentLabel}
           machine={currentMachine}
           onPick={(path, branch) => {
             setMachineDialog(false);
@@ -118,69 +140,76 @@ export function SessionSetupRow(props: Props) {
         />
       )}
 
-      {/* Coworker chip — name only, no icon (owner call). */}
-      <div className="relative">
-        <button className={chip} data-testid="coworker-chip" onClick={() => toggle("coworker")}>
-          {fullPersonaName(current?.name, props.agent)}
-          <Icon name="chevronDown" size={12} className="text-faint" />
-        </button>
-        {openMenu === "coworker" && (
-          <div className="setup-menu absolute bottom-full mb-1.5 left-0 z-30 w-[320px] bg-panel border border-line rounded-xl2 shadow-xl p-1">
-            {personaGroups(personas).map(({ group, items }) => (
-              <div key={group || "general"} data-testid={group ? `coworker-group-${group}` : undefined}>
-                {group && (
-                  <div className="border-t border-line mt-1 pt-1">
-                    <div className="px-2.5 pt-1.5 pb-0.5 text-meta text-faint">
-                      {t(`setup.group_${group}`, { defaultValue: group })}
+      {/* Coworker switcher — skipped when locked: composer already shows the name. */}
+      {!props.coworkerLocked && (
+        <div className="relative">
+          <button className={chip} data-testid="coworker-chip" onClick={() => toggle("coworker")}>
+            {currentLabel}
+            <Icon name="chevronDown" size={12} className="text-faint" />
+          </button>
+          {openMenu === "coworker" && (
+            <div className="setup-menu absolute bottom-full mb-1.5 left-0 z-30 w-[320px] bg-panel border border-line rounded-xl2 shadow-xl p-1">
+              {personaGroups(personas).map(({ group, items }) => (
+                <div key={group || "general"} data-testid={group ? `coworker-group-${group}` : undefined}>
+                  {group && (
+                    <div className="border-t border-line mt-1 pt-1">
+                      <div className="px-2.5 pt-1.5 pb-0.5 text-meta text-faint">
+                        {t(`setup.group_${group}`, { defaultValue: group })}
+                      </div>
                     </div>
-                  </div>
-                )}
-                {items.map((p) => (
-                  <button
-                    key={p.id}
-                    className={
-                      "w-full text-left px-2.5 py-2 rounded-lg hover:bg-paper " +
-                      (p.id === props.agent ? "bg-accentSoft/50" : "")
-                    }
-                    onClick={() => {
-                      setOpenMenu(null);
-                      props.onPickCoworker(p.id);
-                    }}
-                  >
-                    <span className="block text-ui font-medium text-ink">
-                      {fullPersonaName(p.name, p.id)}
-                    </span>
-                    {p.tagline && (
-                      <span className="block text-meta text-muted truncate">{p.tagline}</span>
-                    )}
-                  </button>
-                ))}
+                  )}
+                  {items.map((p) => (
+                    <button
+                      key={p.id}
+                      className={
+                        "w-full text-left px-2.5 py-2 rounded-lg hover:bg-paper " +
+                        (p.id === props.agent ? "bg-accentSoft/50" : "")
+                      }
+                      onClick={() => {
+                        setOpenMenu(null);
+                        props.onPickCoworker(p.id);
+                      }}
+                    >
+                      <span className="block text-ui font-medium text-ink">
+                        {coworkerDisplayName({
+                          id: p.id,
+                          personaName: p.name,
+                          catalogName: (getCachedCoworkers() ?? []).find((c) => c.personaKey === p.id)
+                            ?.name,
+                        })}
+                      </span>
+                      {p.tagline && (
+                        <span className="block text-meta text-muted truncate">{p.tagline}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              ))}
+              <div className="border-t border-line mt-1 pt-1">
+                <button
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-paper text-meta text-accent"
+                  data-testid="import-coworker"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    props.onImport();
+                  }}
+                >
+                  {t("setup.import_coworker")}
+                </button>
+                <button
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-paper text-meta text-accent"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    props.onManage();
+                  }}
+                >
+                  {t("setup.manage_coworkers")}
+                </button>
               </div>
-            ))}
-            <div className="border-t border-line mt-1 pt-1">
-              <button
-                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-paper text-meta text-accent"
-                data-testid="import-coworker"
-                onClick={() => {
-                  setOpenMenu(null);
-                  props.onImport();
-                }}
-              >
-                {t("setup.import_coworker")}
-              </button>
-              <button
-                className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-paper text-meta text-accent"
-                onClick={() => {
-                  setOpenMenu(null);
-                  props.onManage();
-                }}
-              >
-                {t("setup.manage_coworkers")}
-              </button>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       {/* Folder chip — only for personas that work in a folder. */}
       {props.showFolder && (

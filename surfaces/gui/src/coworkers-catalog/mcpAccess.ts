@@ -1,14 +1,21 @@
 /**
  * OPC desktop MCP proxy metadata — registers the admin-backed gateway in the local engine.
+ *
+ * Product rule: admin configures coworker MCP tools → authorized desktop users get those
+ * tools when chatting with that coworker. Packages often declare logical names like
+ * `mcp: [股票]`, while the OPC proxy server is registered as `opc-gateway`. We register
+ * both the canonical name and aliases from allowTools.mcpName / catalog logicalMcp so
+ * persona `mcp:` scope matches.
  */
 import { getAdminBaseUrl } from "../adminPresence";
 import { loggedFetch } from "../appRequestLog";
-import { addMcpServer, getMcpServers, patchMcpServer } from "../api";
+import { addMcpServer, deleteMcpServer, getMcpServers, reloadMcp } from "../api";
 import { getAccessToken } from "../localAuth";
+import { getCachedCoworkers } from "./catalog";
 import type { OpcMcpAccessDto } from "./types";
 
 const CACHE_KEY = "opc:mcp-access:cache";
-const OPC_GATEWAY_NAME = "opc-gateway";
+export const OPC_GATEWAY_NAME = "opc-gateway";
 
 let remoteCache: OpcMcpAccessDto | null = null;
 let loading: Promise<OpcMcpAccessDto | null> | null = null;
@@ -77,7 +84,84 @@ export function loadMcpAccess(opts?: { force?: boolean }): Promise<OpcMcpAccessD
   return loading;
 }
 
-/** Register or refresh the opc-gateway MCP server in the local engine. */
+/** Logical MCP alias → coworkerId (for scoped proxy URL). */
+function logicalAliasToCoworkerId(access: OpcMcpAccessDto | null): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const t of access?.allowTools || []) {
+    const n = (t.mcpName || "").trim();
+    if (!n || n === OPC_GATEWAY_NAME) continue;
+    if (typeof t.coworkerId === "number" && !map.has(n)) {
+      map.set(n, t.coworkerId);
+    }
+  }
+  // Catalog tool rows (admin coworker MCP ceiling) often carry logicalMcp even when
+  // allowTools.mcpName was blank historically — still need the persona-scoped alias.
+  for (const c of getCachedCoworkers() || []) {
+    const cid = typeof c.coworkerId === "number" ? c.coworkerId : Number(c.coworkerId);
+    for (const t of c.tools || []) {
+      const n = (t.logicalMcp || "").trim();
+      if (!n || n === OPC_GATEWAY_NAME) continue;
+      if (Number.isFinite(cid) && !map.has(n)) {
+        map.set(n, cid);
+      }
+    }
+  }
+  return map;
+}
+
+function withCoworkerScope(proxyUrl: string, coworkerId: number): string {
+  const join = proxyUrl.includes("?") ? "&" : "?";
+  return `${proxyUrl}${join}coworkerId=${encodeURIComponent(String(coworkerId))}`;
+}
+
+type McpServerRow = Awaited<ReturnType<typeof getMcpServers>>[number];
+type HttpMcpConfig = { type: string; url: string; headers: Record<string, string> };
+
+/** Unwrap accidental `{ config: { … } }` nesting from older buggy patches. */
+function flatHttpConfig(raw: Record<string, unknown> | undefined): Partial<HttpMcpConfig> {
+  let cur: Record<string, unknown> | undefined = raw;
+  for (let i = 0; i < 8 && cur && typeof cur.config === "object" && cur.config; i++) {
+    cur = cur.config as Record<string, unknown>;
+  }
+  if (!cur) return {};
+  const headers =
+    cur.headers && typeof cur.headers === "object"
+      ? (cur.headers as Record<string, string>)
+      : undefined;
+  return {
+    type: typeof cur.type === "string" ? cur.type : undefined,
+    url: typeof cur.url === "string" ? cur.url : undefined,
+    headers,
+  };
+}
+
+async function upsertHttpMcpServer(
+  name: string,
+  config: HttpMcpConfig,
+  servers: McpServerRow[],
+): Promise<McpServerRow[]> {
+  const existing = servers.find((s) => s.name === name);
+  const authHeader = config.headers.Authorization;
+  if (existing) {
+    const prev = flatHttpConfig(existing.config);
+    const nested = !!(existing.config && typeof existing.config.config === "object");
+    const urlSame = prev.url === config.url;
+    const authSame = prev.headers?.Authorization === authHeader;
+    if (urlSame && authSame && !nested) {
+      return servers;
+    }
+    // Replace the whole entry — PATCH with `{ config: … }` used to nest forever and
+    // corrupt mcp.json (JSON parse fail → engine sees zero servers).
+    await deleteMcpServer(name);
+  }
+  await addMcpServer(name, config);
+  return [...servers.filter((s) => s.name !== name), { name, config } as McpServerRow];
+}
+
+/**
+ * Register or refresh the opc-gateway MCP server, plus aliases for each logical
+ * MCP name declared on the user's allowlist (e.g. 「股票」).
+ */
 export async function ensureOpcMcpProxy(): Promise<void> {
   const token = getAccessToken();
   if (!token) return;
@@ -86,26 +170,28 @@ export async function ensureOpcMcpProxy(): Promise<void> {
   if (!rawUrl) return;
 
   const url = resolveProxyUrl(rawUrl);
-  const config = {
+  const baseConfig = {
     type: "http",
     url,
     headers: { Authorization: `Bearer ${token}` },
   };
 
   try {
-    const servers = await getMcpServers();
-    const existing = servers.find((s) => s.name === OPC_GATEWAY_NAME);
-    const authHeader = `Bearer ${token}`;
-    if (existing) {
-      const prev = existing.config ?? {};
-      const urlSame = prev.url === url;
-      const authSame = prev.headers?.Authorization === authHeader;
-      if (!urlSame || !authSame) {
-        await patchMcpServer(OPC_GATEWAY_NAME, { config: { ...prev, ...config } });
-      }
-    } else {
-      await addMcpServer(OPC_GATEWAY_NAME, config);
+    let servers = await getMcpServers();
+    // Full merge endpoint for generic opc-gateway
+    servers = await upsertHttpMcpServer(OPC_GATEWAY_NAME, baseConfig, servers);
+    // Persona aliases (e.g. 股票) → scoped URL so tools/list hits one gateway only
+    const aliasMap = logicalAliasToCoworkerId(access);
+    for (const [alias, coworkerId] of aliasMap) {
+      const scoped = {
+        type: "http",
+        url: withCoworkerScope(url, coworkerId),
+        headers: { Authorization: `Bearer ${token}` },
+      };
+      servers = await upsertHttpMcpServer(alias, scoped, servers);
     }
+    // Force the engine to re-read mcp.json so the next prepare_mcp_tools sees aliases.
+    await reloadMcp().catch(() => undefined);
   } catch (err) {
     if (import.meta.env.DEV) {
       console.debug("[coworkers] opc-gateway MCP setup failed", err);

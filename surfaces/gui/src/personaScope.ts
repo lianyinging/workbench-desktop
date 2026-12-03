@@ -59,5 +59,19 @@ export function fullPersonaName(name?: string, id?: string, t?: TFunc): string {
   if (id === "cowork") return translate("personas.names.cowork", { defaultValue: "Coworker" });
   const n = (name || id || "").trim();
   if (id === "chat" || !n) return n;
+  // Admin / localized names (CJK, 同事/工人/主管) already read as a full label — don't suffix.
+  if (/[\u4e00-\u9fff]/.test(n) || /(同事|工人|主管|专家)$/.test(n)) return n;
   return /coworker$/i.test(n) ? n : `${n} Coworker`;
+}
+
+/** Prefer admin-catalog display name, then persona manifest name, then localized/full fallback. */
+export function coworkerDisplayName(opts: {
+  id: string;
+  personaName?: string | null;
+  catalogName?: string | null;
+  t?: TFunc;
+}): string {
+  const catalog = (opts.catalogName || "").trim();
+  if (catalog) return catalog;
+  return fullPersonaName(opts.personaName, opts.id, opts.t);
 }

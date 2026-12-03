@@ -19,6 +19,7 @@ import {
   updateMemory,
   getSettings,
   getPersonas,
+  updatePersona,
   getInbox,
   getAttendance,
   PERSONAS_CHANGED,
@@ -71,7 +72,7 @@ import {
   reflectActivity,
   reflectSession,
 } from "./routes";
-import { fullPersonaName, isProjectScoped } from "./personaScope";
+import { coworkerDisplayName, DEFAULT_PERSONA_ID, isProjectScoped } from "./personaScope";
 import { baseName } from "./paths";
 import { itemsFromMessages } from "./itemsFromMessages";
 import { localizeServerNotice } from "./localizeServerNotice";
@@ -98,6 +99,14 @@ import { reconcileResolvedGates, retireFinishedGate } from "./gateReconciliation
 import { ScheduledView } from "./components/ScheduledView";
 import { IndustryAppsView } from "./components/IndustryAppsView";
 import { CoworkerKitView, type CoworkerKitTab } from "./components/CoworkerKitView";
+import {
+  COWORKERS_CHANGED,
+  getCachedCoworkers,
+  loadCoworkersCatalog,
+  loadMcpAccess,
+  ensureOpcMcpProxy,
+  syncAccessibleCoworkerPackages,
+} from "./coworkers-catalog";
 import { RightRail } from "./components/RightRail";
 import { SettingsView, type SetTab } from "./components/SettingsView";
 import { PersonaView } from "./components/PersonaView";
@@ -135,13 +144,6 @@ import { beginWindowDrag, WINDOW_DRAG_CLASS, WINDOW_DRAG_LABEL_CLASS } from "./w
 const newId = () =>
   (crypto as any).randomUUID ? crypto.randomUUID().slice(0, 12) : Math.random().toString(36).slice(2, 14);
 
-// Hero task suggestions — translated at call time (module scope can't see React hooks).
-// Keys live under `hero.suggest_*`; resolved in the component via useTranslation.
-const SUGGESTION_KEYS = [
-  { ico: "⚙", key: "hero.suggest_tests" },
-  { ico: "✦", key: "hero.suggest_overview" },
-  { ico: "↻", key: "hero.suggest_fix_build" },
-];
 // The Code coworker's starters match its discipline (a worktree per task, explore first,
 // prove it with tests) — owner call 2026-11-07.
 const CODE_SUGGESTION_KEYS = [
@@ -149,6 +151,11 @@ const CODE_SUGGESTION_KEYS = [
   { ico: "⚙", key: "hero.code_suggest_tests" },
   { ico: "⑂", key: "hero.code_suggest_review" },
 ];
+
+/** Mode/export tips are system chrome — they must not hide the empty-session hero. */
+function isConversationalItem(item: Item): boolean {
+  return item.kind !== "notice";
+}
 
 // Tools whose success means a new/changed file should show up under Artifacts right away.
 const FILE_WRITE_TOOLS = new Set(["write_file", "apply_patch", "apply_unified_diff", "replace_in_file"]);
@@ -254,7 +261,9 @@ export function App() {
   const [showGate, setShowGate] = useState(false);
   const [workspaceTrustRequest, setWorkspaceTrustRequest] =
     useState<WorkspaceCommandTrust | null>(null);
-  const [agent, setAgent] = useState("cowork");
+  const [agent, setAgent] = useState(DEFAULT_PERSONA_ID);
+  // Kit-pane handoff splash while sync/enable runs before the draft session opens.
+  const [askHandoff, setAskHandoff] = useState<{ name: string } | null>(null);
   const [model, setModel] = useState("gpt-5.6-sol");
   const [models, setModels] = useState<string[]>([]);
   const [modelLabels, setModelLabels] = useState<Record<string, string>>({});
@@ -404,6 +413,8 @@ export function App() {
   const [industryAppsSolo, setIndustryAppsSolo] = useState(false);
   // Which tab the split sidebar rows (同事 / 技能 / 连接器) open onto.
   const [coworkerKitTab, setCoworkerKitTab] = useState<CoworkerKitTab>("experts");
+  // Bumped on every sidebar open of「同事」so the kit re-fetches admin names even if already mounted.
+  const [coworkerKitVisit, setCoworkerKitVisit] = useState(0);
   // The active session rides the URL (#/s/{id}) so refresh and bookmarks
   // come back here. Deep-link intent (approve) wins until consumed, and the
   // Settings surface reflects its own routes — leaving it hands the URL back.
@@ -567,6 +578,29 @@ export function App() {
   // Auto-Approve metering (§1.7): live reviewer counts for the composer badge. Polled with
   // the session inbox; null until the first fetch (badge hidden).
   const [composerPrefill, setComposerPrefill] = useState<{ text: string; attachments?: Attachment[]; nonce: number }>();
+  // Approval-mode tip outside the transcript (「绕过审批已开启」etc.) — not dialogue.
+  const [modeChromeTip, setModeChromeTip] = useState<{ text: string; title?: string } | null>(null);
+  // Admin-configured sample tasks for the current coworker (empty-session hero).
+  const [coworkerCatalogTick, setCoworkerCatalogTick] = useState(0);
+  useEffect(() => {
+    void loadCoworkersCatalog().then(() => {
+      // Cold start with a persisted login never hits localAuth's ensure path — register
+      // opc-gateway (+ logical aliases like「股票」) before stock-coworker sessions open.
+      void loadMcpAccess({ force: true }).then(() => ensureOpcMcpProxy());
+    });
+    const bump = () => setCoworkerCatalogTick((n) => n + 1);
+    window.addEventListener(COWORKERS_CHANGED, bump);
+    return () => window.removeEventListener(COWORKERS_CHANGED, bump);
+  }, []);
+  const agentSampleTasks = useMemo(() => {
+    void coworkerCatalogTick;
+    const remote = (getCachedCoworkers() ?? []).find((c) => c.personaKey === agent);
+    const tasks = (remote?.sampleTasks || [])
+      .map((s) => (s || "").trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    return tasks;
+  }, [agent, coworkerCatalogTick]);
 
   // Persona metadata drives workspace behavior by FAMILY, not by hardcoded id (so a DevOps/SecOps
   // code-family persona gates a folder like Code, and a knowledge persona starts orphan like Cowork).
@@ -582,6 +616,17 @@ export function App() {
     return () => window.removeEventListener(PERSONAS_CHANGED, loadPersonas);
   }, [loadPersonas]);
   const personaOf = (a: string) => personas?.find((p) => p.id === a);
+
+  /** Prefer admin catalog name so the composer shows「股票同事」not stock-coworker. */
+  const agentCoworkerLabel = useMemo(() => {
+    void coworkerCatalogTick;
+    const remote = (getCachedCoworkers() ?? []).find((c) => c.personaKey === agent);
+    return coworkerDisplayName({
+      id: agent,
+      personaName: personaOf(agent)?.name,
+      catalogName: remote?.name,
+    });
+  }, [agent, coworkerCatalogTick, personas]);
 
   // Pending Inbox items for the ACTIVE session — surfaced inline above the composer so an
   // unattended session's blocking question/approval can be answered in context (resolving the
@@ -908,14 +953,24 @@ export function App() {
   } = coworkerModels(personaModels, selectableModels, model);
   const selectableKey = selectableModels.join("|");
   useEffect(() => {
-    if (items.length > 0 || running) return;
+    if (items.some(isConversationalItem) || running) return;
     if (personaBind) changeModel(personaBind);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent, personas, items.length, running, selectableKey]);
+  }, [agent, personas, items, running, selectableKey]);
 
   useEffect(() => {
     if (surface === "session") rememberLastSession(agent, sessionId, workspace);
   }, [surface, agent, sessionId, workspace]);
+
+  // Mode tips are ephemeral chrome — clear on session switch and after a short dwell.
+  useEffect(() => {
+    setModeChromeTip(null);
+  }, [sessionId]);
+  useEffect(() => {
+    if (!modeChromeTip) return;
+    const t = window.setTimeout(() => setModeChromeTip(null), 4500);
+    return () => window.clearTimeout(t);
+  }, [modeChromeTip]);
 
   // (re)connect when workspace, session, or agent changes
   useEffect(() => {
@@ -989,6 +1044,9 @@ export function App() {
           // Server truth on a live turn: a reconnect mid-turn never sees turn_start, so
           // without this the Stop button and waiting row vanish (owner catch 2026-08-24).
           if (typeof d.running === "boolean") setRunning(d.running);
+          // reasoning_delta is display-only and never replayed on reconnect. Clear any
+          // leftover buffer from a previous session so「思考中」cannot show cross-session text.
+          if (d.running === true) setReasoningStream("");
           break;
         case "turn_start":
           setRunning(true);
@@ -1164,20 +1222,14 @@ export function App() {
           break;
         case "mode_notice":
           if (["interactive", "auto-approve", "bypass-approvals", "plan", "discuss", "custom"].includes(d.mode)) setMode(d.mode);
-          // Server-authored + persisted (owner ruling 2026-08-24): the Auto-Approve
-          // explainer once per session ever, one-line markers for later switches.
-          // Wire copy stays English; localize at the edge for the active UI language.
-          setItems((p) => [
-            ...p,
-            {
-              kind: "notice",
-              tone: "info",
-              ...(d.title
-                ? { title: localizeServerNotice(d.title, "app.notice.mode_auto_approve_on") }
-                : {}),
-              text: localizeServerNotice(d.text || ""),
-            },
-          ]);
+          // Not a transcript item — tips like「绕过审批已开启」belong in composer chrome,
+          // or they look like dialogue and wipe the empty-session hero.
+          setModeChromeTip({
+            text: localizeServerNotice(d.text || ""),
+            ...(d.title
+              ? { title: localizeServerNotice(d.title, "app.notice.mode_auto_approve_on") }
+              : {}),
+          });
           break;
         case "model_changed":
           // Mid-session switch (server-applied): update the header fact and drop the
@@ -1592,16 +1644,17 @@ export function App() {
   };
 
   const startNewSession = (forAgent?: string) => {
-    const target = forAgent || agent;
+    // No forAgent → default coworker. Explicit id (「问一问」) keeps that persona.
+    // Drafts never offer a coworker switcher.
+    const target = forAgent || DEFAULT_PERSONA_ID;
     setSurface("session"); // return to the conversation view if we were on a sub-view
     setMachine(null); // a fresh draft starts on This Mac; the runs-on chip re-targets it
     setItems([]);
     setUsage(emptyUsage());
     setStreaming("");
+    setReasoningStream("");
     setTodo([]);
     setRunning(false);
-    // "New session" under a browsed persona switches to it (expand≠switch: the header alone
-    // doesn't switch; this explicit action does).
     if (target !== agent) {
       setAgent(target);
       if (gatesWorkspace(target)) {
@@ -1781,6 +1834,7 @@ export function App() {
     setSurface("session"); // selecting a conversation always returns to the conversation view
     setTodo([]);
     setStreaming("");
+    setReasoningStream("");
     setRunning(false);
     if (ag) setAgent(ag);
     setReviewerPaused(false);
@@ -1847,6 +1901,7 @@ export function App() {
     setItems([]);
     setUsage(emptyUsage());
     setStreaming("");
+    setReasoningStream("");
     setTodo([]);
     setRunning(false);
 
@@ -1904,6 +1959,7 @@ export function App() {
     setItems([]);
     setUsage(emptyUsage());
     setStreaming("");
+    setReasoningStream("");
     setTodo([]);
     setSessionId(newId());
     getRecentWorkspaces().then(setProjects).catch(() => {});
@@ -1917,6 +1973,7 @@ export function App() {
     setItems([]);
     setUsage(emptyUsage());
     setStreaming("");
+    setReasoningStream("");
     setTodo([]);
     setRunning(false);
     if (target !== agent) setAgent(target);
@@ -1942,6 +1999,7 @@ export function App() {
       setItems([]);
       setUsage(emptyUsage());
       setStreaming("");
+      setReasoningStream("");
       setTodo([]);
       setRunning(false);
       setSessionId(newId());
@@ -1955,6 +2013,7 @@ export function App() {
       setItems([]);
       setUsage(emptyUsage());
       setStreaming("");
+      setReasoningStream("");
       setTodo([]);
       setRunning(false);
       setSessionId(newId());
@@ -1998,7 +2057,13 @@ export function App() {
   // session must show the transcript (waiting row, Stop), never the intro hero.
   // Not idle while this session's sandbox is being built: the waiting row lives in the
   // transcript branch, and a brand-new session has no items yet (OPE-206).
-  const idle = items.length === 0 && !streaming && !running && !preparingSandbox;
+  // Soft system notices (mode_notice 「绕过审批已开启」等) must not flip idle off —
+  // otherwise the empty-session sample-task hero vanishes (same rule as sandbox_ready).
+  const hasConversation = items.some(isConversationalItem);
+  const idle = !hasConversation && !streaming && !running && !preparingSandbox;
+  const softNotices = idle
+    ? items.filter((i): i is Extract<Item, { kind: "notice" }> => i.kind === "notice")
+    : [];
   const pendingApproval = [...items].reverse().find((i) => i.kind === "approval" && !i.resolved);
   const pendingDirReq = [...items].reverse().find((i) => i.kind === "dirreq" && !i.resolved);
   const pendingToolReq = [...items].reverse().find((i) => i.kind === "toolreq" && !i.resolved);
@@ -2010,7 +2075,7 @@ export function App() {
   // Facts subtitle (§22): the session's FIXED facts, not controls — model (+ the
   // workspace folder for project-scoped sessions). Renders only once the session has history;
   // until then the model is still choosable in the composer, so there's no locked fact to state.
-  const hasHistory = items.length > 0;
+  const hasHistory = hasConversation;
   // Curated labels read "Claude Opus 4.8 · Anthropic" — the provider suffix is dropdown context,
   // noise in a facts line. Fall back to the raw id without its provider prefix.
   const modelDisplay =
@@ -2019,7 +2084,7 @@ export function App() {
   // UX-029: with the coworker picker shipping, the coworker's name is a fixed fact again
   // (it was dropped 2026-07-22 while personas were hidden). For temporary folders the raw
   // path never shows — "Temporary folder" + the Save as project… affordance instead.
-  const subtitleParts = [fullPersonaName(personaOf(agent)?.name, agent), modelDisplay];
+  const subtitleParts = [agentCoworkerLabel, modelDisplay];
   if (isProjectScoped(personaOf(agent)) && workspace)
     subtitleParts.push(tempWorkspace ? t("root.temporary_space") : baseName(workspace));
   const activeInfo = sessions.find((s) => s.session_id === sessionId);
@@ -2216,7 +2281,7 @@ export function App() {
         activeSession={sessionId}
         onSwitchAgent={switchAgent}
         hasMachines={machines.length > 0}
-        onNewSession={startNewSession}
+        onNewSession={() => startNewSession()}
         onSelectSession={selectSession}
         onNewProject={newProject}
         onRenameSession={renameConversation}
@@ -2239,6 +2304,7 @@ export function App() {
         onOpenCoworkerKit={(tab = "experts") => {
           setCoworkerKitTab(tab);
           setSurface("coworkerKit");
+          if (tab === "experts") setCoworkerKitVisit((n) => n + 1);
         }}
         onOpenIntegrations={() => openSettings("connectors")}
         onOpenAudit={() => {
@@ -2292,9 +2358,39 @@ export function App() {
       ) : surface === "coworkerKit" ? (
         <CoworkerKitView
           initialTab={coworkerKitTab}
+          catalogVisit={coworkerKitVisit}
           navCollapsed={navCollapsed}
           onToggleNav={toggleNav}
+          askHandoff={askHandoff}
           onOpenPersona={(id) => openPersona(id, "coworkerKit")}
+          onAskCoworker={(personaId, prompt) => {
+            // Sync package → enable → new session as this coworker → park sample in composer.
+            // Without sync, catalog label can show「股票同事」while the picker still only
+            // has builtin「同事」(persona never installed). Do not auto-send.
+            // Loading splash covers only the kit pane (sidebar stays).
+            const remote = (getCachedCoworkers() ?? []).find((c) => c.personaKey === personaId);
+            const handoffName = coworkerDisplayName({
+              id: personaId,
+              personaName: personas?.find((p) => p.id === personaId)?.name,
+              catalogName: remote?.name,
+            });
+            setAskHandoff({ name: handoffName });
+            void (async () => {
+              try {
+                await loadCoworkersCatalog({ force: true });
+                await syncAccessibleCoworkerPackages();
+                const res = await updatePersona(personaId, { enabled: true, surfaced: true });
+                if (res.personas) setPersonas(res.personas);
+                else loadPersonas();
+              } catch {
+                loadPersonas();
+              } finally {
+                startNewSession(personaId);
+                if (prompt.trim()) prefillComposer(prompt);
+                setAskHandoff(null);
+              }
+            })();
+          }}
           onCreateSkill={(description) => {
             startNewSession();
             prefillComposer(
@@ -2496,27 +2592,87 @@ export function App() {
             <div className="main-scroll" ref={scrollRef} onScroll={handleScroll}>
               {idle ? (
                 agent === "cowork" ? (
-                  <SessionIntro
-                    sessionId={sessionId}
-                    onOpenSessionSettings={openAccess}
-                    onPrefill={prefillComposer}
-                  />
+                  <>
+                    <SessionIntro
+                      sessionId={sessionId}
+                      onOpenSessionSettings={openAccess}
+                      onPrefill={prefillComposer}
+                    />
+                    {softNotices.map((n, i) =>
+                      n.title ? (
+                        <div
+                          className={"notice notice-block " + (n.tone === "warn" ? "warn" : "")}
+                          key={`soft-notice-${i}`}
+                          data-testid="idle-mode-notice"
+                        >
+                          <div className="notice-title">{n.title}</div>
+                          {n.text.split("\n\n").map((para, pi) => (
+                            <p key={pi}>{para}</p>
+                          ))}
+                        </div>
+                      ) : (
+                        <div
+                          className={"notice " + (n.tone === "warn" ? "warn" : "")}
+                          key={`soft-notice-${i}`}
+                          data-testid="idle-mode-notice"
+                        >
+                          {n.text}
+                        </div>
+                      ),
+                    )}
+                  </>
                 ) : (
                   <div className="hero">
                     <h1 className="greeting">
                       <span className="mark">✦</span>
                       {agent === "chat" ? t("hero.chat_greeting") : t("hero.build_greeting")}
                     </h1>
-                    {(
+                    {agent === "code" ? (
                       <div className="suggestions">
                         <div className="suggest-head">{t("hero.try_a_task")}</div>
-                        {(agent === "code" ? CODE_SUGGESTION_KEYS : SUGGESTION_KEYS).map((s, i) => (
+                        {CODE_SUGGESTION_KEYS.map((s, i) => (
                           <div className="suggest" key={i} onClick={() => workspace && send(t(s.key))}>
                             <span className="ico">{s.ico}</span>
                             {t(s.key)}
                           </div>
                         ))}
                       </div>
+                    ) : agentSampleTasks.length > 0 ? (
+                      <div className="suggestions">
+                        <div className="suggest-head">{t("hero.try_a_task")}</div>
+                        {agentSampleTasks.map((text, i) => (
+                          <div
+                            className="suggest"
+                            key={`${i}-${text}`}
+                            onClick={() => prefillComposer(text)}
+                          >
+                            <span className="ico">✦</span>
+                            {text}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                    {softNotices.map((n, i) =>
+                      n.title ? (
+                        <div
+                          className={"notice notice-block " + (n.tone === "warn" ? "warn" : "")}
+                          key={`soft-notice-${i}`}
+                          data-testid="idle-mode-notice"
+                        >
+                          <div className="notice-title">{n.title}</div>
+                          {n.text.split("\n\n").map((para, pi) => (
+                            <p key={pi}>{para}</p>
+                          ))}
+                        </div>
+                      ) : (
+                        <div
+                          className={"notice " + (n.tone === "warn" ? "warn" : "")}
+                          key={`soft-notice-${i}`}
+                          data-testid="idle-mode-notice"
+                        >
+                          {n.text}
+                        </div>
+                      ),
                     )}
                   </div>
                 )
@@ -2612,6 +2768,21 @@ export function App() {
               </div>
             )}
 
+            {modeChromeTip ? (
+              modeChromeTip.title ? (
+                <div className="notice notice-block" data-testid="mode-chrome-tip">
+                  <div className="notice-title">{modeChromeTip.title}</div>
+                  {modeChromeTip.text.split("\n\n").map((para, i) => (
+                    <p key={i}>{para}</p>
+                  ))}
+                </div>
+              ) : (
+                <div className="notice" data-testid="mode-chrome-tip">
+                  {modeChromeTip.text}
+                </div>
+              )
+            ) : null}
+
             {/* UX-029: per-session setup (coworker + folder) lives in its own quiet row
                 above the composer — never inside the per-message control row. One-time
                 pick: the whole row leaves after the first message; its facts move to the
@@ -2620,6 +2791,8 @@ export function App() {
               <SessionSetupRow
                 personas={personas}
                 agent={agent}
+                coworkerLabel={agentCoworkerLabel}
+                coworkerLocked
                 showFolder={!cloudMode}
                 folderName={workspace && !tempWorkspace ? baseName(workspace) : null}
                 machines={machines}
@@ -2659,6 +2832,9 @@ export function App() {
               </div>
             )}
             <Composer
+              // Coworker is fixed on drafts (default / 「问一问」) — name lives in the
+              // composer toolbar; the setup row no longer offers a switcher.
+              coworkerLabel={agentCoworkerLabel}
               /* The plan dock rides the composer (owner mock 2026-11-07): undefined
                  when there is no plan, so the box keeps its rounded top. */
               planSlot={todo.length > 0 ? <PlanDock todo={todo} /> : undefined}
@@ -2882,7 +3058,7 @@ export function App() {
           choice lands; Escape/backdrop restores the draft to the composer. */}
       {sendGate && surface === "session" && (
         <SendFolderDialog
-          coworkerName={fullPersonaName(personaOf(agent)?.name, agent)}
+          coworkerName={agentCoworkerLabel}
           machine={machine ? machines.find((m) => m.id === machine) ?? null : null}
           onPick={resolveSendFolder}
           onTemp={() => void startTempAndSend()}

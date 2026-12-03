@@ -2380,7 +2380,10 @@ class SessionManager:
                 # The ONE place a browser sign-in may start: an explicit connect.
                 # verify (not ensure): an already-live server gets a real round-trip
                 # and a refreshed tool list instead of a cached yes.
-                conn = await self.mcp.verify(server, interactive=True)
+                # Bound wait so OPC aliases cannot leave the chip on「测试中」forever.
+                conn = await asyncio.wait_for(
+                    self.mcp.verify(server, interactive=True), timeout=75
+                )
                 # The Connectors row says "Ready · tested ⟨when⟩" — the claim must
                 # survive an app restart, so it lives in prefs, not memory.
                 self._prefs.setdefault("mcp_last_test", {})[name] = int(time.time())

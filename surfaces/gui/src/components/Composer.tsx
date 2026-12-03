@@ -168,6 +168,8 @@ interface Props {
   // §8.4 breaker tripped this turn: the mode chip says so quietly until the turn ends
   // or an ask_user answer resets the streak.
   reviewerPaused?: boolean;
+  /** Current session coworker — left toolbar, beside mode (ref: avatar + name chip). */
+  coworkerLabel?: string;
 }
 
 export function Composer(props: Props) {
@@ -835,117 +837,139 @@ export function Composer(props: Props) {
             />
           ) : null}
 
+          {/* Left cluster (ref layout): + · mode · coworker — session “who / how”.
+              Skip for team workers: “审批跟随负责人” already covers that role; naming the
+              worker (股票工人) is jargon we keep off the storefront. */}
+          {!props.compact &&
+            !dictation?.recording &&
+            !props.followsLead &&
+            props.coworkerLabel?.trim() && (
+            <span
+              className="pill chip max-w-[9rem] cursor-default shrink-0"
+              title={t("composer.coworker_current", { name: props.coworkerLabel.trim() })}
+              data-testid="composer-coworker"
+            >
+              <Icon name="user" size={13} className="text-muted shrink-0" />
+              <span className="pill-label truncate">{props.coworkerLabel.trim()}</span>
+            </span>
+          )}
+
           {dictationBusy === t("composer.starting_transcribe") && <span className="text-meta text-accent">{dictationBusy}</span>}
 
           <span className="ml-auto" />
 
-          {/* model — a quiet chip, now for the session's whole life (§17 rev 2026-07-22:
-              mid-session switching shipped, so the picker stays actionable; the topbar
-              subtitle still states the current model). */}
-          {!props.compact && !dictation?.recording && (needsModel ? (
-            <button
-              className="pill model-warn chip"
-              onClick={() => props.onConnectModel?.()}
-              title={
-                props.wantedModels?.length
-                  ? t("onmachine.composer.runs_on_models", {
-                      models: props.wantedModels.map(shortModel).join(t("onmachine.list_or")),
-                    })
-                  : t("composer.model.connect")
-              }
-              aria-label={t("composer.model.none_aria")}
-            >
-              <span className="pill-label">{t("composer.model.none")}</span>
-              <span className="model-warn-ico" aria-hidden>⚠</span>
-            </button>
-          ) : modelsLoaded ? (
-            <Dropdown
-              value={props.model}
-              options={modelOptions}
-              onChange={props.onModelChange}
-              align="right"
-              displayLabel={modelName}
-              tooltip={modelTip}
-              searchFrom={6}
-              searchPlaceholder={t("composer.model.search")}
-              testId="model-picker"
-              footer={
-                props.onPickModel ? (
-                  <button onClick={props.onPickModel} data-testid="model-picker-pick">
-                    + {t("composer.model.pick_or_configure")}
-                  </button>
-                ) : null
-              }
-              leading={
-                props.contextBar === true && hasUsage ? (
-                  <ContextRing pct={ctxPct} label={ctxLine} testId="usage-chip" />
-                ) : null
-              }
-            />
-          ) : (
-            <button
-              className="pill chip text-faint cursor-default"
-              disabled
-              data-testid="models-loading"
-              title={t("composer.model.loading_title")}
-            >
-              <span className="pill-label">{t("composer.model.loading")}</span>
-            </button>
-          ))}
-
+          {/* Effort / thinking sit left of the model·mic cluster so the model chip can
+              sit flush against the voice button (owner ask). */}
           {!props.compact && modelsLoaded && props.sessionId && (
             <SessionModelControls sessionId={props.sessionId} model={props.model} onPickModel={props.onPickModel} />
           )}
 
-          {/* mic — immediately before send (owner call, DMG #28 walkthrough) */}
-          {!props.compact && isTauri() && (
-            <button
-              className={
-                iconBtn +
-                (dictation?.recording ? " bg-red-50 text-red-600 hover:bg-red-100" : "") +
-                (dictationBusy ? " opacity-60" : "") +
-                (!voiceReady && !dictation?.recording ? " opacity-40" : "")
-              }
-              onClick={() => void toggleDictation()}
-              disabled={!!dictationBusy}
-              title={
-                dictationBusy ||
-                (dictation?.recording
-                  ? t("composer.voice.stop_transcribe")
-                  : voiceReady
-                    ? t("composer.voice.start_dictation")
-                    : t("composer.voice.configure"))
-              }
-              aria-label={dictation?.recording ? t("composer.voice.stop_dictation") : voiceReady ? t("composer.voice.start_dictation_btn") : t("composer.voice.configure")}
-              aria-disabled={!voiceReady && !dictation?.recording}
-            >
-              <Icon name={dictation?.recording ? "stop" : "mic"} size={16} />
-            </button>
-          )}
+          {/* Right cluster: model · mic · send */}
+          <div className="flex min-w-0 items-center gap-0.5 shrink-0" data-testid="composer-right-cluster">
+            {/* model — a quiet chip, now for the session's whole life (§17 rev 2026-07-22:
+                mid-session switching shipped, so the picker stays actionable; the topbar
+                subtitle still states the current model). */}
+            {!props.compact && !dictation?.recording && (needsModel ? (
+              <button
+                className="pill model-warn chip"
+                onClick={() => props.onConnectModel?.()}
+                title={
+                  props.wantedModels?.length
+                    ? t("onmachine.composer.runs_on_models", {
+                        models: props.wantedModels.map(shortModel).join(t("onmachine.list_or")),
+                      })
+                    : t("composer.model.connect")
+                }
+                aria-label={t("composer.model.none_aria")}
+              >
+                <span className="pill-label">{t("composer.model.none")}</span>
+                <span className="model-warn-ico" aria-hidden>⚠</span>
+              </button>
+            ) : modelsLoaded ? (
+              <Dropdown
+                value={props.model}
+                options={modelOptions}
+                onChange={props.onModelChange}
+                align="right"
+                displayLabel={modelName}
+                tooltip={modelTip}
+                searchFrom={6}
+                searchPlaceholder={t("composer.model.search")}
+                testId="model-picker"
+                footer={
+                  props.onPickModel ? (
+                    <button onClick={props.onPickModel} data-testid="model-picker-pick">
+                      + {t("composer.model.pick_or_configure")}
+                    </button>
+                  ) : null
+                }
+                leading={
+                  props.contextBar === true && hasUsage ? (
+                    <ContextRing pct={ctxPct} label={ctxLine} testId="usage-chip" />
+                  ) : null
+                }
+              />
+            ) : (
+              <button
+                className="pill chip text-faint cursor-default"
+                disabled
+                data-testid="models-loading"
+                title={t("composer.model.loading_title")}
+              >
+                <span className="pill-label">{t("composer.model.loading")}</span>
+              </button>
+            ))}
 
-          {/* send / stop — a pending gate re-opens Send: the reply resolves it */}
-          {props.running && !props.gateOpen ? (
-            <button className="btn danger shrink-0" onClick={props.onInterrupt}>
-              {t("composer.stop")}
-            </button>
-          ) : (
-            <button
-              className={
-                "w-7 h-7 rounded-full grid place-items-center shrink-0 transition-colors " +
-                (hasContent && props.connected && !dictation?.recording && !dictationBusy
-                  ? "bg-accent text-white hover:brightness-105"
-                  : "bg-paper border border-line text-faint")
-              }
-              onClick={submit}
-              disabled={!props.connected || !!dictation?.recording || !!dictationBusy}
-              title={needsModel ? t("composer.connect_to_send") : undefined}
-              aria-label={t("common.send")}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 19V5M5 12l7-7 7 7" />
-              </svg>
-            </button>
-          )}
+            {/* mic — immediately after model (owner call) */}
+            {!props.compact && isTauri() && (
+              <button
+                className={
+                  iconBtn +
+                  (dictation?.recording ? " bg-red-50 text-red-600 hover:bg-red-100" : "") +
+                  (dictationBusy ? " opacity-60" : "") +
+                  (!voiceReady && !dictation?.recording ? " opacity-40" : "")
+                }
+                onClick={() => void toggleDictation()}
+                disabled={!!dictationBusy}
+                title={
+                  dictationBusy ||
+                  (dictation?.recording
+                    ? t("composer.voice.stop_transcribe")
+                    : voiceReady
+                      ? t("composer.voice.start_dictation")
+                      : t("composer.voice.configure"))
+                }
+                aria-label={dictation?.recording ? t("composer.voice.stop_dictation") : voiceReady ? t("composer.voice.start_dictation_btn") : t("composer.voice.configure")}
+                aria-disabled={!voiceReady && !dictation?.recording}
+              >
+                <Icon name={dictation?.recording ? "stop" : "mic"} size={16} />
+              </button>
+            )}
+
+            {/* send / stop — a pending gate re-opens Send: the reply resolves it */}
+            {props.running && !props.gateOpen ? (
+              <button className="btn danger shrink-0" onClick={props.onInterrupt}>
+                {t("composer.stop")}
+              </button>
+            ) : (
+              <button
+                className={
+                  "w-7 h-7 rounded-full grid place-items-center shrink-0 transition-colors " +
+                  (hasContent && props.connected && !dictation?.recording && !dictationBusy
+                    ? "bg-accent text-white hover:brightness-105"
+                    : "bg-paper border border-line text-faint")
+                }
+                onClick={submit}
+                disabled={!props.connected || !!dictation?.recording || !!dictationBusy}
+                title={needsModel ? t("composer.connect_to_send") : undefined}
+                aria-label={t("common.send")}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 19V5M5 12l7-7 7 7" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
       </div>
       <span className="sr-only" role="status" aria-live="polite">

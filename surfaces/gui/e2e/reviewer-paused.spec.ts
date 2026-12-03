@@ -43,19 +43,17 @@ test("mode notices: full explainer once, one-line markers after", async ({ page 
     await page.getByTestId("mode-menu").getByText(label, { exact: false }).first().click();
   };
 
-  // First entry into Auto-approve: the full (new, shorter) explainer.
+  // Mode tips live in composer chrome (not the transcript), so they never look like dialogue.
   await pickMode("Auto-approve");
-  await expect(page.getByText("Auto-approve is on.")).toBeVisible();
-  await expect(
-    page.getByText(/uses a model to let routine actions through without asking/),
-  ).toBeVisible();
+  await expect(page.getByTestId("mode-chrome-tip")).toContainText("Auto-approve is on.");
+  await expect(page.getByTestId("mode-chrome-tip")).toContainText(
+    /uses a model to let routine actions through without asking/,
+  );
 
-  // Later switches: one-line markers only — the banner never repeats.
   await pickMode("Ask for approval");
-  await expect(page.getByText("Ask for approval is on.")).toBeVisible();
+  await expect(page.getByTestId("mode-chrome-tip")).toContainText("Ask for approval is on.");
   await pickMode("Auto-approve");
-  await expect(page.getByText("Auto-approve is on.")).toHaveCount(2); // title + marker
-  await expect(
-    page.getByText(/uses a model to let routine actions through without asking/),
-  ).toHaveCount(1);
+  await expect(page.getByTestId("mode-chrome-tip")).toContainText("Auto-approve is on.");
+  // Tip is ephemeral chrome — only one at a time, never stacked into the chat.
+  await expect(page.getByTestId("mode-chrome-tip")).toHaveCount(1);
 });

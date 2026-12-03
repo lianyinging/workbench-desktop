@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getMachineSessionsList,
@@ -10,6 +10,11 @@ import {
   type Persona,
   type PersonaConsent,
 } from "../api";
+import {
+  COWORKERS_CHANGED,
+  getCachedCoworkers,
+  loadCoworkersCatalog,
+} from "../coworkers-catalog";
 import { useMachineData } from "../useMachineData";
 import { CachedNote, LoadingRow, UnreachableRow } from "./ScopedStatus";
 import { chooseFolder } from "../tauri";
@@ -18,6 +23,22 @@ import { Icon } from "./Icon";
 import { Toggle } from "./Toggle";
 import { SelectMenu } from "./SelectMenu";
 import { listPersonaName } from "../personaScope";
+
+/** Admin-catalog personas are managed on the sidebar「同事」page, not Settings. */
+function adminCatalogKeys(): Set<string> {
+  return new Set(
+    (getCachedCoworkers() ?? [])
+      .map((c) => (c.personaKey || "").trim())
+      .filter(Boolean),
+  );
+}
+
+function isTeamWorker(p: Persona): boolean {
+  const team = (p.team || "").trim().toLowerCase();
+  if (team === "worker") return true;
+  if (/-worker$/i.test(p.id)) return true;
+  return /工人$/.test((p.name || "").trim());
+}
 
 // Personas management (UX-035): type filter in the page head (All / General /
 // Engineering / Security); ONE toggle per row (enable implies picker). In-picker
@@ -96,6 +117,23 @@ export function PersonasTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mid]);
 
+  // Keep admin personaKeys so Settings can hide catalog-synced installs.
+  const [adminKeys, setAdminKeys] = useState<Set<string>>(() => adminCatalogKeys());
+  useEffect(() => {
+    void loadCoworkersCatalog().then((list) => {
+      setAdminKeys(
+        new Set(
+          (Array.isArray(list) ? list : [])
+            .map((c) => (c.personaKey || "").trim())
+            .filter(Boolean),
+        ),
+      );
+    });
+    const bump = () => setAdminKeys(adminCatalogKeys());
+    window.addEventListener(COWORKERS_CHANGED, bump);
+    return () => window.removeEventListener(COWORKERS_CHANGED, bump);
+  }, []);
+
   // Real conversations the disable would archive (unarchived; run sessions are server-hidden).
   const liveCount = (id: string) =>
     sessions.filter((s) => s.agent === id && !s.archived).length;
@@ -165,8 +203,18 @@ export function PersonasTab({
     setSrc("");
   };
 
-  const unshipped = personas.filter((p) => p.ships === false);
-  const shipped = personas.filter((p) => p.ships !== false);
+  // Settings: builtins + manual installs. Admin-synced packages (and team workers)
+  // live on the marketplace「同事」page — listing them here duplicates and confuses.
+  const settingsPersonas = useMemo(
+    () =>
+      personas.filter((p) => {
+        if (adminKeys.has(p.id) || isTeamWorker(p)) return false;
+        return true;
+      }),
+    [personas, adminKeys],
+  );
+  const unshipped = settingsPersonas.filter((p) => p.ships === false);
+  const shipped = settingsPersonas.filter((p) => p.ships !== false);
   const groupOrder: Array<Exclude<PersonaGroupFilter, "all">> = [
     "general",
     "engineering",
