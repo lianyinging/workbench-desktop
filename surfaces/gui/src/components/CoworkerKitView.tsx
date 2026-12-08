@@ -113,6 +113,8 @@ export function CoworkerKitView({
   const [query, setQuery] = useState("");
   const [mineOnly, setMineOnly] = useState(false);
   const [skillsManage, setSkillsManage] = useState(false);
+  /** Experts tab →「我的同事」sub-view (created / purchased). */
+  const [expertsMine, setExpertsMine] = useState(false);
 
   // Sidebar can retarget an already-open kit surface (three separate nav rows).
   useEffect(() => {
@@ -124,17 +126,21 @@ export function CoworkerKitView({
     setQuery("");
     setMineOnly(false);
     setSkillsManage(false);
+    setExpertsMine(false);
   }, [tab]);
 
   const searchPlaceholder =
     tab === "experts"
-      ? t("coworker_kit.search_experts")
+      ? expertsMine
+        ? t("coworker_kit.search_mine")
+        : t("coworker_kit.search_experts")
       : tab === "skills"
         ? t("coworker_kit.search_skills")
         : t("coworker_kit.search_connectors");
 
-  const pageTitle =
-    tab === "experts"
+  const pageTitle = expertsMine
+    ? t("coworker_kit.mine_experts")
+    : tab === "experts"
       ? t("sidebar.coworkers")
       : tab === "skills"
         ? t("sidebar.skills")
@@ -187,17 +193,42 @@ export function CoworkerKitView({
                   </span>
                 </>
               )}
-              {/* Title only — 同事 / 技能 / 连接器 live as separate sidebar rows. */}
-              <h1
-                className={
-                  "inline-flex items-center gap-1.5 h-8 rounded-lg text-body font-semibold text-ink " +
-                  (navCollapsed ? "px-3" : "pl-0 pr-3")
-                }
-                data-testid={`coworker-kit-title-${tab}`}
-              >
-                <TitleIcon size={18} stroke={1.7} aria-hidden />
-                {pageTitle}
-              </h1>
+              {expertsMine ? (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    className="topbar-icon-btn shrink-0"
+                    data-testid="coworker-kit-mine-back"
+                    title={t("coworker_kit.back_marketplace")}
+                    aria-label={t("coworker_kit.back_marketplace")}
+                    onClick={() => {
+                      setExpertsMine(false);
+                      setQuery("");
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <IconChevronLeft size={18} stroke={1.8} aria-hidden />
+                  </button>
+                  <h1
+                    className="inline-flex items-center gap-1.5 h-8 text-body font-semibold text-ink truncate"
+                    data-testid="coworker-kit-title-mine"
+                  >
+                    {pageTitle}
+                  </h1>
+                </div>
+              ) : (
+                /* Title only — 同事 / 技能 / 连接器 live as separate sidebar rows. */
+                <h1
+                  className={
+                    "inline-flex items-center gap-1.5 h-8 rounded-lg text-body font-semibold text-ink " +
+                    (navCollapsed ? "px-3" : "pl-0 pr-3")
+                  }
+                  data-testid={`coworker-kit-title-${tab}`}
+                >
+                  <TitleIcon size={18} stroke={1.7} aria-hidden />
+                  {pageTitle}
+                </h1>
+              )}
             </div>
 
             <div className="flex items-center gap-2 flex-wrap justify-end">
@@ -211,6 +242,37 @@ export function CoworkerKitView({
                   data-testid="coworker-kit-search"
                 />
               </label>
+
+              {tab === "experts" && !expertsMine && (
+                <button
+                  type="button"
+                  className="h-8 inline-flex items-center gap-1.5 px-3.5 rounded-full border border-line bg-panel text-body text-ink hover:bg-paper"
+                  onClick={() => {
+                    setExpertsMine(true);
+                    setQuery("");
+                  }}
+                  data-testid="coworker-kit-mine"
+                >
+                  <IconUser size={15} stroke={1.8} aria-hidden />
+                  {t("coworker_kit.mine_experts")}
+                </button>
+              )}
+
+              {tab === "experts" && expertsMine && (
+                <button
+                  type="button"
+                  className="h-8 inline-flex items-center gap-1.5 px-3.5 rounded-full border border-line bg-panel text-body text-ink hover:bg-paper"
+                  onClick={() => {
+                    setExpertsMine(false);
+                    setQuery("");
+                  }}
+                  data-testid="coworker-kit-go-list"
+                  title={t("coworker_kit.go_list_tip")}
+                >
+                  <IconExternalLink size={15} stroke={1.8} aria-hidden />
+                  {t("coworker_kit.go_list")}
+                </button>
+              )}
 
               {tab === "skills" && (
                 <>
@@ -236,13 +298,27 @@ export function CoworkerKitView({
       <div className="flex-1 min-h-0 min-w-0 overflow-y-auto hairline-scroll">
         <div className={`${chromeInner} pt-4 pb-5`}>
           {tab === "experts" ? (
-            <ExpertsPane
-              active={tab === "experts"}
-              catalogVisit={catalogVisit}
-              query={query}
-              onOpenPersona={onOpenPersona}
-              onAskCoworker={onAskCoworker}
-            />
+            expertsMine ? (
+              <MyCoworkersPane
+                active
+                catalogVisit={catalogVisit}
+                query={query}
+                onDiscover={() => {
+                  setExpertsMine(false);
+                  setQuery("");
+                }}
+                onOpenPersona={onOpenPersona}
+                onAskCoworker={onAskCoworker}
+              />
+            ) : (
+              <ExpertsPane
+                active={tab === "experts"}
+                catalogVisit={catalogVisit}
+                query={query}
+                onOpenPersona={onOpenPersona}
+                onAskCoworker={onAskCoworker}
+              />
+            )
           ) : tab === "skills" ? (
             skillsManage ? (
               <div>
@@ -855,6 +931,326 @@ function ExpertsPane({
                   <div className="mt-2 inline-flex items-center gap-1 text-ui text-faint">
                     <IconBolt size={15} stroke={1.7} className="text-warnInk" aria-hidden />
                     {metricFor(r.id)}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {detailRow ? (
+        <CoworkerDetailModal
+          row={detailRow}
+          onClose={() => setDetailId(null)}
+          onPersonasChange={(next) => setPersonas(next.filter((x) => x.ships !== false))}
+          onOpenFull={() => {
+            const id = detailRow.id;
+            setDetailId(null);
+            onOpenPersona?.(id);
+          }}
+          onAskCoworker={onAskCoworker}
+          onReload={() => void reload({ silent: true })}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+type MineKind = "solo" | "team";
+type MineOwner = "created" | "purchased";
+
+/**
+ * 「我的同事」— created / purchased lists with solo vs team tabs.
+ * Layout mirrors the product reference (back chrome lives in the kit header).
+ */
+function MyCoworkersPane({
+  active,
+  catalogVisit = 0,
+  query,
+  onDiscover,
+  onOpenPersona,
+  onAskCoworker,
+}: {
+  active: boolean;
+  catalogVisit?: number;
+  query: string;
+  onDiscover: () => void;
+  onOpenPersona?: (id: string) => void;
+  onAskCoworker?: (personaId: string, prompt: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [personas, setPersonas] = useState<Persona[]>([]);
+  const [catalog, setCatalog] = useState<CoworkerRemoteDto[]>(() => getCachedCoworkers() ?? []);
+  const [loading, setLoading] = useState(true);
+  const [kind, setKind] = useState<MineKind>("solo");
+  const [owner, setOwner] = useState<MineOwner>("purchased");
+  const [detailId, setDetailId] = useState<string | null>(null);
+
+  const reload = (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
+    return loadCoworkersCatalog({ force: true })
+      .then((list) => {
+        setCatalog(Array.isArray(list) ? list : getCachedCoworkers() ?? []);
+        return syncAccessibleCoworkerPackages();
+      })
+      .then(() => getPersonasIndex())
+      .then((r) => setPersonas(r.personas.filter((p) => p.ships !== false)))
+      .catch(() => {
+        setCatalog(getCachedCoworkers() ?? []);
+        setPersonas([]);
+      })
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    if (!active) return;
+    void reload({ silent: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- enter / sidebar revisit
+  }, [active, catalogVisit]);
+
+  const personaById = useMemo(() => {
+    const map = new Map<string, Persona>();
+    for (const p of personas) map.set(p.id, p);
+    return map;
+  }, [personas]);
+
+  const knownIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of catalog) if (c.personaKey) ids.add(c.personaKey);
+    for (const p of personas) ids.add(p.id);
+    return ids;
+  }, [catalog, personas]);
+
+  const rows = useMemo<ExpertRow[]>(() => {
+    const out: ExpertRow[] = [];
+    const seen = new Set<string>();
+
+    const adminSorted = [...catalog].sort(
+      (a, b) =>
+        (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
+        (a.name || "").localeCompare(b.name || "") ||
+        (a.personaKey || "").localeCompare(b.personaKey || ""),
+    );
+    for (const remote of adminSorted) {
+      const id = remote.personaKey?.trim();
+      if (!id || seen.has(id)) continue;
+      const persona = personaById.get(id);
+      const teamRole = inferTeamRole(id, remote.name || persona?.name, persona?.team);
+      if (teamRole === "worker") continue;
+      seen.add(id);
+      const cat = adminCategoryForRemote(remote);
+      const workerId = teamRole === "solo" ? pairedWorkerId(id) : null;
+      out.push({
+        id,
+        persona,
+        remote,
+        categoryKey: cat.key,
+        categoryLabel: cat.label,
+        displayName: remote.name?.trim() || listPersonaName(persona?.name || id, id, t),
+        displayTagline:
+          (remote.tagline?.trim() || persona?.tagline || "").trim() || t("coworker_kit.no_tagline"),
+        avatarUrl: resolveAdminAssetUrl(remote.avatar),
+        tools: capabilityLabels(remote, persona?.tools),
+        enabled: !!persona?.enabled,
+        accessible: remote.accessible !== false,
+        source: "admin",
+        teamRole,
+        canTeam: !!(workerId && knownIds.has(workerId)),
+      });
+    }
+
+    for (const p of personas) {
+      if (seen.has(p.id)) continue;
+      if (p.builtin && p.id !== DEFAULT_PERSONA_ID) continue;
+      const teamRole = inferTeamRole(p.id, p.name, p.team);
+      if (teamRole === "worker") continue;
+      seen.add(p.id);
+      const source = p.builtin ? "system" : "local";
+      const workerId = teamRole === "solo" ? pairedWorkerId(p.id) : null;
+      out.push({
+        id: p.id,
+        persona: p,
+        categoryKey: source === "system" ? CAT_SYSTEM : CAT_LOCAL,
+        categoryLabel:
+          source === "system"
+            ? t("coworker_kit.category_system")
+            : t("coworker_kit.category_local_installed"),
+        displayName: listPersonaName(p.name, p.id, t),
+        displayTagline: (p.tagline || "").trim() || t("coworker_kit.no_tagline"),
+        avatarUrl: null,
+        tools: capabilityLabels(undefined, p.tools),
+        enabled: !!p.enabled,
+        accessible: true,
+        source,
+        teamRole,
+        canTeam: !!(workerId && knownIds.has(workerId)),
+      });
+    }
+    return out;
+  }, [catalog, personas, personaById, knownIds, t]);
+
+  const owned = useMemo(() => {
+    if (owner === "created") return rows.filter((r) => r.source === "local");
+    // Purchased / granted: admin catalog the user can use.
+    return rows.filter((r) => r.source === "admin" && r.accessible);
+  }, [rows, owner]);
+
+  const soloCount = useMemo(() => owned.filter((r) => r.teamRole !== "lead").length, [owned]);
+  const teamCount = useMemo(() => owned.filter((r) => r.teamRole === "lead").length, [owned]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return owned.filter((r) => {
+      if (kind === "team" ? r.teamRole !== "lead" : r.teamRole === "lead") return false;
+      if (!q) return true;
+      return (
+        r.displayName.toLowerCase().includes(q) ||
+        r.displayTagline.toLowerCase().includes(q) ||
+        r.id.includes(q)
+      );
+    });
+  }, [owned, kind, query]);
+
+  const detailRow = useMemo(
+    () => (detailId ? owned.find((r) => r.id === detailId) ?? null : null),
+    [detailId, owned],
+  );
+
+  const emptyTitle =
+    owner === "purchased"
+      ? t("coworker_kit.mine_empty_purchased_title")
+      : t("coworker_kit.mine_empty_created_title");
+  const emptySub =
+    owner === "purchased"
+      ? t("coworker_kit.mine_empty_purchased_sub")
+      : t("coworker_kit.mine_empty_created_sub");
+
+  return (
+    <section data-testid="coworker-kit-mine-pane">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div className="flex items-center gap-5 text-body">
+          <button
+            type="button"
+            className={
+              "pb-1 border-b-2 transition-colors " +
+              (kind === "solo"
+                ? "border-ink text-ink font-semibold"
+                : "border-transparent text-muted hover:text-ink")
+            }
+            data-testid="coworker-kit-mine-tab-solo"
+            onClick={() => setKind("solo")}
+          >
+            {t("coworker_kit.mine_tab_solo", { count: soloCount })}
+          </button>
+          <button
+            type="button"
+            className={
+              "pb-1 border-b-2 transition-colors " +
+              (kind === "team"
+                ? "border-ink text-ink font-semibold"
+                : "border-transparent text-muted hover:text-ink")
+            }
+            data-testid="coworker-kit-mine-tab-team"
+            onClick={() => setKind("team")}
+          >
+            {t("coworker_kit.mine_tab_team", { count: teamCount })}
+          </button>
+        </div>
+        <div className="inline-flex items-center h-8 rounded-lg border border-line bg-panel p-0.5 text-ui shrink-0">
+          {(
+            [
+              ["created", "coworker_kit.mine_owner_created"],
+              ["purchased", "coworker_kit.mine_owner_purchased"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={
+                "h-full inline-flex items-center px-3 rounded-md " +
+                (owner === key ? "bg-chromeHover text-ink font-medium" : "text-muted hover:text-ink")
+              }
+              data-testid={`coworker-kit-mine-owner-${key}`}
+              onClick={() => setOwner(key)}
+            >
+              {t(label)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loading && rows.length === 0 ? (
+        <div className="text-ui text-muted py-10 text-center">{t("coworker_kit.loading")}</div>
+      ) : filtered.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-16 px-4 text-center" data-testid="coworker-kit-mine-empty">
+          <div
+            className="w-16 h-16 rounded-full border border-line bg-paper grid place-items-center text-faint mb-4"
+            aria-hidden
+          >
+            <IconUser size={28} stroke={1.4} />
+          </div>
+          <div className="text-heading font-semibold text-ink">{emptyTitle}</div>
+          <p className="text-ui text-muted mt-1.5 max-w-sm">{emptySub}</p>
+          <button
+            type="button"
+            className="mt-5 h-9 inline-flex items-center gap-1.5 px-4 rounded-full bg-ink text-white text-body hover:opacity-90"
+            data-testid="coworker-kit-mine-discover"
+            onClick={onDiscover}
+          >
+            <IconPlus size={16} stroke={1.8} aria-hidden />
+            {t("coworker_kit.mine_discover")}
+          </button>
+        </div>
+      ) : (
+        <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
+          {filtered.map((r) => {
+            const p = r.persona;
+            return (
+              <article
+                key={r.id}
+                className="rounded-xl2 border border-line bg-panel px-4 py-4 flex gap-3.5 hover:border-lineStrong transition-colors cursor-pointer"
+                data-testid={`coworker-kit-mine-card-${r.id}`}
+                onClick={() => setDetailId(r.id)}
+              >
+                {r.avatarUrl ? (
+                  <img
+                    src={r.avatarUrl}
+                    alt=""
+                    className="w-14 h-14 rounded-xl shrink-0 object-cover border border-line"
+                  />
+                ) : (
+                  <div
+                    className="w-14 h-14 rounded-xl shrink-0 grid place-items-center text-white"
+                    style={{ background: toneFor(r.id) }}
+                    aria-hidden
+                  >
+                    <PersonaGlyph
+                      icon={p?.icon || r.remote?.icon || "sparkle"}
+                      folderScoped={p?.requires_folder}
+                      size={26}
+                    />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-body font-semibold text-ink truncate">{r.displayName}</div>
+                  <p className="text-ui text-muted mt-0.5 line-clamp-2 leading-snug">{r.displayTagline}</p>
+                  <div className="flex flex-wrap gap-1 mt-2">
+                    {r.teamRole === "lead" ? (
+                      <span className="text-meta px-1.5 py-0.5 rounded bg-paper border border-line text-muted">
+                        可带队
+                      </span>
+                    ) : null}
+                    {r.canTeam ? (
+                      <span className="text-meta px-1.5 py-0.5 rounded bg-ok/10 border border-ok/25 text-ok">
+                        可组队
+                      </span>
+                    ) : null}
+                    {r.categoryLabel ? (
+                      <span className="text-meta px-1.5 py-0.5 rounded bg-paper border border-line text-muted">
+                        {r.categoryLabel}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
               </article>

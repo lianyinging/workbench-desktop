@@ -590,6 +590,32 @@ export async function getArtifacts(sessionId: string): Promise<ArtifactInfo[]> {
   return (await res.json()).artifacts ?? [];
 }
 
+/** Composer `@` file picker — files/dirs under the session's roots. */
+export interface SuggestedFile {
+  name: string;
+  path: string;
+  abs_path: string;
+  dir: boolean;
+  root: string;
+  modified_at?: number;
+}
+
+export async function suggestFiles(
+  sessionId: string,
+  q = "",
+  under = "",
+): Promise<SuggestedFile[]> {
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (under) params.set("under", under);
+  const qs = params.toString();
+  const res = await fetch(
+    `${sessionApiBase(sessionId)}/v1/sessions/${encodeURIComponent(sessionId)}/files/suggest${qs ? `?${qs}` : ""}`,
+  );
+  const data = await res.json();
+  return data.files ?? [];
+}
+
 export async function readArtifact(sessionId: string, path: string): Promise<ArtifactContent> {
   const q = new URLSearchParams({ path });
   const res = await fetch(`${sessionApiBase(sessionId)}/v1/sessions/${encodeURIComponent(sessionId)}/artifacts/read?${q.toString()}`);
@@ -1200,6 +1226,10 @@ export interface ModelSettings {
   provider: string;
   model: string;
   models: string[];
+  /** Curated text-to-image models (excluded from the chat composer picker). */
+  image_models?: string[];
+  /** Active image model for the generate_image tool (or null if none ready). */
+  image_model?: string | null;
   audit_export?: AuditExportStatus;
   has_key: boolean;
   model_ready: boolean; // can the default model's provider actually run (any provider)?
@@ -1257,6 +1287,14 @@ export interface ModelSettings {
   compaction_model?: string;
   // Per-turn model↔tool loop ceiling (default 150, 1–1000). Optional for older backends.
   max_iterations?: number;
+  // Quiet-turn stall watchdog (warn → ask → optional auto-stop). Optional for older backends.
+  stall_watchdog?: {
+    enabled?: boolean;
+    warn_sec?: number;
+    ask_sec?: number;
+    auto_stop?: boolean;
+    auto_stop_sec?: number;
+  };
 }
 
 export interface PdfSettings {
@@ -1290,6 +1328,35 @@ export async function setCompactionSettings(
   machineId?: string | null,
 ): Promise<{ ok: boolean; error?: string }> {
   const res = await fetch(`${engineBase(machineId)}/v1/settings/compaction`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  return res.json();
+}
+
+/** Persist quiet-turn stall watchdog prefs (warn / ask / optional auto-stop). */
+export async function setStallWatchdog(
+  patch: {
+    enabled?: boolean;
+    warn_sec?: number;
+    ask_sec?: number;
+    auto_stop?: boolean;
+    auto_stop_sec?: number;
+  },
+  machineId?: string | null,
+): Promise<{
+  ok: boolean;
+  stall_watchdog?: {
+    enabled: boolean;
+    warn_sec: number;
+    ask_sec: number;
+    auto_stop: boolean;
+    auto_stop_sec: number;
+  };
+  error?: string;
+}> {
+  const res = await fetch(`${engineBase(machineId)}/v1/settings/stall-watchdog`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
@@ -2629,6 +2696,17 @@ export async function setDefaultModel(
   return res.json();
 }
 
+export async function setImageModel(
+  model: string,
+): Promise<ModelSettings & { ok: boolean; error?: string }> {
+  const res = await fetch(`${httpBase()}/v1/settings/image-model`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model }),
+  });
+  return res.json();
+}
+
 export async function addModel(model: string): Promise<ModelSettings & { ok: boolean; error?: string }> {
   const res = await fetch(`${httpBase()}/v1/settings/models/add`, {
     method: "POST",
@@ -2959,6 +3037,25 @@ export async function getLocalModels(
   const res = await fetch(`${httpBase()}/v1/providers/${encodeURIComponent(provider)}/models`, {
     signal: AbortSignal.timeout(15_000),
   });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** One-token live check that a specific model id answers on this provider. */
+export async function probeProviderModel(
+  provider: string,
+  model: string,
+  fields?: Record<string, string>,
+): Promise<{ ok: boolean; model?: string; error?: string }> {
+  const res = await fetch(
+    `${httpBase()}/v1/providers/${encodeURIComponent(provider)}/models/probe`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, fields }),
+      signal: AbortSignal.timeout(20_000),
+    },
+  );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -3791,6 +3888,15 @@ export class Session {
 
   interrupt() {
     this.send({ type: "interrupt" });
+  }
+
+  /** Truncate session history to before the N-th user message (1-based) or mid. */
+  rewindBefore(opts: { userN?: number; mid?: string }) {
+    this.send({
+      type: "rewind_before",
+      ...(typeof opts.userN === "number" ? { user_n: opts.userN } : {}),
+      ...(opts.mid ? { mid: opts.mid } : {}),
+    });
   }
 
   // Re-run a turn that ended in a provider error — no new user message; the server

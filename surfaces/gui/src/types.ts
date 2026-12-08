@@ -164,12 +164,15 @@ export interface SessionInfo {
 }
 
 // Attachments (images, PDFs, text files) sent with a user message.
+// `file` = path-only chip (e.g. xlsx from `@`) — the agent gets the path, not bytes.
 export interface Attachment {
-  kind: "image" | "text" | "pdf";
+  kind: "image" | "text" | "pdf" | "file";
   name: string;
   mime?: string;
   data_url?: string; // images + PDFs
   text?: string; // text files
+  /** Absolute path for hover tip + path-only `file` attachments. */
+  path?: string;
 }
 
 // Transcript items

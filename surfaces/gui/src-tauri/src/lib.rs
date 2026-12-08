@@ -405,6 +405,56 @@ async fn pick_folder(app: tauri::AppHandle) -> Option<String> {
     rx.recv().ok().flatten().map(|fp| fp.to_string())
 }
 
+/// Native Save As for artifact/image exports (SPA `<a download>` is a no-op in the webview).
+/// Prefer `source_path` (copy on disk); otherwise write `data` bytes from the SPA.
+#[tauri::command]
+async fn save_file_as(
+    app: tauri::AppHandle,
+    default_name: String,
+    source_path: Option<String>,
+    data: Option<Vec<u8>>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let name = {
+        let trimmed = default_name.trim();
+        if trimmed.is_empty() {
+            "download.bin".to_string()
+        } else {
+            // Keep basename only — dialog set_file_name should not get a path.
+            trimmed
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(trimmed)
+                .to_string()
+        }
+    };
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&name)
+        .save_file(move |p| {
+            let _ = tx.send(p);
+        });
+    let Some(fp) = rx.recv().ok().flatten() else {
+        return Ok(None); // cancelled
+    };
+    let path = fp.to_string();
+    if let Some(src) = source_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        std::fs::copy(src, &path).map_err(|e| format!("could not copy file: {e}"))?;
+    } else if let Some(bytes) = data {
+        std::fs::write(&path, bytes).map_err(|e| format!("could not write file: {e}"))?;
+    } else {
+        return Err("nothing to save".into());
+    }
+    Ok(Some(path))
+}
+
 #[tauri::command]
 fn get_autostart(app: tauri::AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
@@ -851,6 +901,7 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             pick_folder,
+            save_file_as,
             get_autostart,
             set_autostart,
             get_keep_awake,

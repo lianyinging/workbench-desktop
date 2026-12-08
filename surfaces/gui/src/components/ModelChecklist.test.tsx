@@ -2,14 +2,15 @@
 // into the model id (`bedrock:claude/…`, `vertex:openweight/…`); plain providers keep
 // the bare add-model row.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { ModelChecklist } from "./ModelChecklist";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { FetchedModelPicker, ModelChecklist } from "./ModelChecklist";
 
 vi.mock("../api", () => ({
   addModel: vi.fn(async (id: string) => ({ ok: true, models: [id], model: id })),
   removeModel: vi.fn(async () => ({ ok: true, models: [], model: "" })),
   setDefaultModel: vi.fn(async () => ({ ok: true })),
   getSettings: vi.fn(async () => ({ models: [], model: "" })),
+  probeProviderModel: vi.fn(async () => ({ ok: true, model: "x" })),
 }));
 
 import { addModel } from "../api";
@@ -67,5 +68,64 @@ describe("ModelChecklist add-model family dropdown", () => {
     expect(screen.queryByTestId("mlist-family")).toBeNull();
     addTyped("z-ai/glm-5.2");
     expect(addModel).toHaveBeenCalledWith("openrouter:z-ai/glm-5.2");
+  });
+});
+
+describe("FetchedModelPicker selective add", () => {
+  it("adds only ticked catalog ids and skips ones already curated", async () => {
+    const onChanged = vi.fn();
+    render(
+      <FetchedModelPicker
+        provider="qwen"
+        knownProviders={KNOWN}
+        fetched={["qwen3-max", "qwen3-coder-plus", "qwen3.8-omni-flash"]}
+        curated={["qwen:qwen3-max"]}
+        onChanged={onChanged}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.queryByText("qwen3-max")).toBeNull();
+    fireEvent.click(screen.getByText("qwen3-coder-plus"));
+    fireEvent.click(screen.getByTestId("fetched-add-selected"));
+    expect(addModel).toHaveBeenCalledWith("qwen:qwen3-coder-plus");
+    expect(addModel).not.toHaveBeenCalledWith("qwen:qwen3-max");
+    expect(addModel).not.toHaveBeenCalledWith("qwen:qwen3.8-omni-flash");
+  });
+
+  it("filters the list when Search is clicked", () => {
+    render(
+      <FetchedModelPicker
+        provider="qwen"
+        knownProviders={KNOWN}
+        fetched={["qwen3-max", "qwen3-coder-plus", "qwen3.8-omni-flash"]}
+        curated={[]}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.change(screen.getByTestId("fetched-search-input"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByTestId("fetched-search-btn"));
+    expect(screen.getByText("qwen3-coder-plus")).toBeTruthy();
+    expect(screen.queryByText("qwen3-max")).toBeNull();
+    expect(screen.queryByText("qwen3.8-omni-flash")).toBeNull();
+  });
+
+  it("selects all visible results", async () => {
+    render(
+      <FetchedModelPicker
+        provider="qwen"
+        knownProviders={KNOWN}
+        fetched={["qwen3-max", "qwen3-coder-plus"]}
+        curated={[]}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("fetched-select-all"));
+    expect((screen.getByTestId("fetched-add-selected") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("fetched-add-selected"));
+    await waitFor(() => expect(addModel).toHaveBeenCalledTimes(2));
+    expect(addModel).toHaveBeenCalledWith("qwen:qwen3-max");
+    expect(addModel).toHaveBeenCalledWith("qwen:qwen3-coder-plus");
   });
 });

@@ -17,6 +17,7 @@ export type IconName =
   | "folder"
   | "folderPlus"
   | "plus"
+  | "minus"
   | "brain"
   | "clock"
   | "sliders"
@@ -32,6 +33,8 @@ export type IconName =
   | "arrowRight"
   | "team"
   | "copy"
+  | "save"
+  | "undo"
   | "refresh"
   | "panelClose"
   | "panelOpen"
@@ -54,7 +57,9 @@ export type IconName =
   | "user"
   | "eye"
   | "eyeOff"
-  | "x";
+  | "x"
+  | "thumbUp"
+  | "thumbDown";
 
 export function Icon({
   name,
@@ -202,22 +207,38 @@ export function Icon({
         </svg>
       );
     case "mic":
+      // Capsule mic + yoke — reads clean at 16–18px in the composer cabin.
       return (
         <svg {...s}>
-          <rect x="8.5" y="3.5" width="7" height="11" rx="3.5" />
-          <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7" />
+          <path d="M12 2.75a3.25 3.25 0 0 0-3.25 3.25v5a3.25 3.25 0 0 0 6.5 0v-5A3.25 3.25 0 0 0 12 2.75z" />
+          <path d="M6.75 11.25a5.25 5.25 0 0 0 10.5 0" />
+          <path d="M12 16.5v3.75M9 20.25h6" />
         </svg>
       );
     case "stop":
       return (
         <svg {...s} fill="currentColor" stroke="none">
-          <rect x="6.5" y="6.5" width="11" height="11" rx="1.5" />
+          <rect x="7" y="7" width="10" height="10" rx="2" />
         </svg>
       );
     case "x":
       return (
         <svg {...s}>
           <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      );
+    case "thumbUp":
+      return (
+        <svg {...s}>
+          <path d="M7 11v9H4.5A1.5 1.5 0 0 1 3 18.5v-6A1.5 1.5 0 0 1 4.5 11H7z" />
+          <path d="M7 11.5V10c0-2.2 1.2-3.8 3.2-5.1.5-.3 1-.1 1.1.5l.4 3.1h5.1a2 2 0 0 1 2 2.3l-.9 5.2A2.5 2.5 0 0 1 15.5 20H7" />
+        </svg>
+      );
+    case "thumbDown":
+      return (
+        <svg {...s}>
+          <path d="M17 13V4h2.5A1.5 1.5 0 0 1 21 5.5v6A1.5 1.5 0 0 1 19.5 13H17z" />
+          <path d="M17 12.5V14c0 2.2-1.2 3.8-3.2 5.1-.5.3-1 .1-1.1-.5l-.4-3.1H7.2a2 2 0 0 1-2-2.3l.9-5.2A2.5 2.5 0 0 1 8.5 4H17" />
         </svg>
       );
     case "eye":
@@ -276,9 +297,16 @@ export function Icon({
         </svg>
       );
     case "plus":
+      // Balanced cross — slightly shorter arms so it centers optically in a round hit target.
       return (
         <svg {...s}>
-          <path d="M12 5.5v13M5.5 12h13" />
+          <path d="M12 6.25v11.5M6.25 12h11.5" />
+        </svg>
+      );
+    case "minus":
+      return (
+        <svg {...s}>
+          <path d="M6.25 12h11.5" />
         </svg>
       );
     case "clock":
@@ -372,6 +400,22 @@ export function Icon({
         <svg {...s}>
           <rect x="8" y="8" width="11" height="11" rx="2" />
           <path d="M5 15.5H4.8A1.8 1.8 0 0 1 3 13.7V4.8A1.8 1.8 0 0 1 4.8 3h8.9a1.8 1.8 0 0 1 1.8 1.8V5" />
+        </svg>
+      );
+    case "save":
+      // Floppy / save-as (image context menu).
+      return (
+        <svg {...s}>
+          <path d="M5 4.5h11.2L19 7.3V19a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 19V6A1.5 1.5 0 0 1 5.5 4.5H5z" />
+          <path d="M8 4.5v4.2h7.5V4.5M8 19v-5.5h8V19" />
+        </svg>
+      );
+    case "undo":
+      // Counter-clockwise rewind (WorkBuddy user-footnote rollback).
+      return (
+        <svg {...s}>
+          <path d="M9.5 7.5H5v-4.5" />
+          <path d="M5 7.5a8 8 0 1 1-1.2 6.2" />
         </svg>
       );
     case "refresh":

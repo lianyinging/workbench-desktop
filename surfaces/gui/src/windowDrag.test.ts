@@ -62,7 +62,6 @@ describe("window-drag class names", () => {
 describe("markWindowDragging", () => {
   afterEach(() => {
     document.documentElement.removeAttribute(WINDOW_DRAGGING_ATTR);
-    document.documentElement.style.removeProperty("cursor");
     vi.useRealTimers();
   });
 
@@ -83,19 +82,17 @@ describe("markWindowDragging", () => {
     vi.advanceTimersByTime(WINDOW_DRAG_CLEAR_GRACE_MS);
     window.dispatchEvent(new Event("pointerup"));
     expect(document.documentElement.hasAttribute(WINDOW_DRAGGING_ATTR)).toBe(false);
-    expect(document.documentElement.style.cursor).toBe("");
   });
 
-  it("forces an inline grabbing cursor while dragging", () => {
+  it("does not force a grab/grabbing cursor", () => {
     markWindowDragging();
-    expect(document.documentElement.style.cursor).toBe("grabbing");
+    expect(document.documentElement.style.cursor).toBe("");
   });
 });
 
 describe("beginWindowDrag", () => {
   afterEach(() => {
     document.documentElement.removeAttribute(WINDOW_DRAGGING_ATTR);
-    document.documentElement.style.removeProperty("cursor");
     vi.mocked(startWindowDrag).mockClear();
   });
 

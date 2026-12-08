@@ -49,6 +49,7 @@ from .tools.plan import propose_plan_tool
 from .tools.toolreq import request_tool_tool
 from .tools.subagent import explorer_tools
 from .web import make_web_fetch_tool, make_web_search_tool
+from .imagegen import make_generate_image_tool
 from .workspace_trust import WorkspaceTrustStore
 from .sandbox import inside as _openshell
 from .sandbox.selection import select as select_sandbox
@@ -303,6 +304,8 @@ def build_engine(
     # Persona-carried skill folders (OPE-58): the bundle's skills/ dir joins the loader so
     # its skills are readable by load_skill, not just listed by the filter.
     extra_skill_dirs: Optional[list[str | Path]] = None,
+    # Returns the full id of the text-to-image model for `generate_image`, or None.
+    image_model_resolver: Optional[Callable[[], Optional[str]]] = None,
 ) -> TurnEngine:
     ws = Path(workspace).expanduser().resolve() if workspace else None
     if agent.requires_folder and ws is None:
@@ -448,6 +451,15 @@ def build_engine(
     if web_tools:
         registry.register(make_web_search_tool(secrets))
         registry.register(make_web_fetch_tool(secrets))
+    # Text-to-image: chat model drafts the prompt, this tool calls a configured image model.
+    if ws is not None and image_model_resolver is not None:
+        registry.register(
+            make_generate_image_tool(
+                secrets=secrets,
+                workspace=ws,
+                resolve_model=image_model_resolver,
+            )
+        )
     # ask_user: the universal human-in-the-loop Q&A primitive (every agent; engine-intercepted).
     if question_asker is not None:
         registry.register(ask_user_tool())

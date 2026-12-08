@@ -45,15 +45,15 @@ test("mode notices: full explainer once, one-line markers after", async ({ page 
 
   // Mode tips live in composer chrome (not the transcript), so they never look like dialogue.
   await pickMode("Auto-approve");
-  await expect(page.getByTestId("mode-chrome-tip")).toContainText("Auto-approve is on.");
+  await expect(page.getByTestId("mode-chrome-tip")).toContainText("Auto-approve is on");
   await expect(page.getByTestId("mode-chrome-tip")).toContainText(
     /uses a model to let routine actions through without asking/,
   );
 
   await pickMode("Ask for approval");
-  await expect(page.getByTestId("mode-chrome-tip")).toContainText("Ask for approval is on.");
+  await expect(page.getByTestId("mode-chrome-tip")).toContainText("Ask for approval is on");
   await pickMode("Auto-approve");
-  await expect(page.getByTestId("mode-chrome-tip")).toContainText("Auto-approve is on.");
+  await expect(page.getByTestId("mode-chrome-tip")).toContainText("Auto-approve is on");
   // Tip is ephemeral chrome — only one at a time, never stacked into the chat.
   await expect(page.getByTestId("mode-chrome-tip")).toHaveCount(1);
 });

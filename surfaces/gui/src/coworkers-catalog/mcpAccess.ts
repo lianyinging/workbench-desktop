@@ -9,7 +9,7 @@
  */
 import { getAdminBaseUrl } from "../adminPresence";
 import { loggedFetch } from "../appRequestLog";
-import { addMcpServer, deleteMcpServer, getMcpServers, reloadMcp } from "../api";
+import { addMcpServer, connectMcp, getMcpServers, patchMcpServer, reloadMcp } from "../api";
 import { getAccessToken } from "../localAuth";
 import { getCachedCoworkers } from "./catalog";
 import type { OpcMcpAccessDto } from "./types";
@@ -150,17 +150,43 @@ async function upsertHttpMcpServer(
     if (urlSame && authSame && !nested) {
       return servers;
     }
-    // Replace the whole entry — PATCH with `{ config: … }` used to nest forever and
-    // corrupt mcp.json (JSON parse fail → engine sees zero servers).
-    await deleteMcpServer(name);
+    // Flat top-level PATCH — keeps last_test / trust. Do NOT wrap in `{ config }`
+    // (that nested forever and corrupted mcp.json). `config: null` drops a bad nest.
+    await patchMcpServer(name, {
+      type: config.type,
+      url: config.url,
+      headers: config.headers,
+      ...(nested ? { config: null } : {}),
+    });
+    return servers.map((s) => (s.name === name ? { ...s, config } : s));
   }
   await addMcpServer(name, config);
-  return [...servers.filter((s) => s.name !== name), { name, config } as McpServerRow];
+  return [...servers, { name, config } as McpServerRow];
+}
+
+/** Kick connect for OPC-managed servers that are not live yet (restart-safe). */
+async function reconnectOpcMcpServers(names: string[]): Promise<void> {
+  if (!names.length) return;
+  let listed: McpServerRow[] = [];
+  try {
+    listed = await getMcpServers();
+  } catch {
+    return;
+  }
+  const want = new Set(names);
+  await Promise.all(
+    listed
+      .filter((s) => want.has(s.name) && s.enabled !== false)
+      .filter((s) => s.status !== "connected" && s.status !== "authorizing")
+      .map((s) => connectMcp(s.name).catch(() => undefined)),
+  );
 }
 
 /**
  * Register or refresh the opc-gateway MCP server, plus aliases for each logical
  * MCP name declared on the user's allowlist (e.g. 「股票」).
+ * After sync, auto-tests any that are not already connected so a desktop restart
+ * does not leave the Connectors page stuck on「未测试」.
  */
 export async function ensureOpcMcpProxy(): Promise<void> {
   const token = getAccessToken();
@@ -182,6 +208,7 @@ export async function ensureOpcMcpProxy(): Promise<void> {
     servers = await upsertHttpMcpServer(OPC_GATEWAY_NAME, baseConfig, servers);
     // Persona aliases (e.g. 股票) → scoped URL so tools/list hits one gateway only
     const aliasMap = logicalAliasToCoworkerId(access);
+    const managed = [OPC_GATEWAY_NAME, ...aliasMap.keys()];
     for (const [alias, coworkerId] of aliasMap) {
       const scoped = {
         type: "http",
@@ -192,6 +219,7 @@ export async function ensureOpcMcpProxy(): Promise<void> {
     }
     // Force the engine to re-read mcp.json so the next prepare_mcp_tools sees aliases.
     await reloadMcp().catch(() => undefined);
+    await reconnectOpcMcpServers(managed);
   } catch (err) {
     if (import.meta.env.DEV) {
       console.debug("[coworkers] opc-gateway MCP setup failed", err);

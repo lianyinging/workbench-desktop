@@ -225,9 +225,11 @@ describe("bubble hover affordances (FB-005)", () => {
     expect(copies).toHaveLength(2); // user + assistant bubbles both get one
     fireEvent.click(copies[0]);
     expect(writeText).toHaveBeenCalledWith("post the digest");
-    // "Copied" lands only after the clipboard write RESOLVES (a rejected write must
-    // not claim success), hence the await.
-    await waitFor(() => expect(copies[0].textContent).toBe("Copied"));
+    // Success is a quiet green icon + tip — not inline「已复制」text (that wrapped in the 26px slot).
+    await waitFor(() => {
+      expect(copies[0].classList.contains("is-copied")).toBe(true);
+      expect(copies[0].getAttribute("data-tip")).toBe("Copied");
+    });
     fireEvent.click(copies[1]);
     expect(writeText).toHaveBeenCalledWith("Done — posted to #all-openworker.");
   });

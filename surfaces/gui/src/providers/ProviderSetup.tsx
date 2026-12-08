@@ -55,7 +55,11 @@ export const KEY_HELP: Record<string, { url: string; label: string; labelKey?: s
   deepseek: { url: "https://platform.deepseek.com/api_keys", label: "platform.deepseek.com" },
   mistral: { url: "https://console.mistral.ai/api-keys", label: "console.mistral.ai" },
   novita: { url: "https://novita.ai/settings/key-management", label: "novita.ai" },
-  qwen: { url: "https://modelstudio.console.alibabacloud.com", label: "alibabacloud.com" },
+  qwen: {
+    url: "https://modelstudio.console.alibabacloud.com",
+    label: "Alibaba Cloud Model Studio",
+    labelKey: "provider.qwen_console",
+  },
   minimax: { url: "https://platform.minimax.io", label: "platform.minimax.io" },
   xai: { url: "https://console.x.ai", label: "console.x.ai" },
   sambanova: { url: "https://cloud.sambanova.ai/apis", label: "cloud.sambanova.ai" },
@@ -85,6 +89,62 @@ export function ProviderMark({ name, title, size = 32 }: { name: string; title: 
       )}
     </span>
   );
+}
+
+/** Short vendor label from "Qwen (Alibaba)" → "Qwen". */
+function vendorName(title?: string | null): string {
+  return (title || "").split(" (")[0] || title || "";
+}
+
+/** Server blurbs / field labels are English; map them through i18n for the UI locale. */
+export function localizeProviderBlurb(
+  info: Pick<ProviderInfo, "name" | "title" | "blurb"> | null | undefined,
+  t: TFunction,
+  override?: string,
+): string {
+  if (override) return override;
+  if (!info) return "";
+  const named = `provider.blurb_${info.name}`;
+  if (t(named) !== named) return t(named);
+  const raw = info.blurb || "";
+  const vendor = vendorName(info.title);
+  if (raw.includes("OpenAI-compatible Responses API")) {
+    return t("provider.blurb_responses_compat", { vendor });
+  }
+  if (raw.includes("OpenAI-compatible API")) {
+    return t("provider.blurb_openai_compat", { vendor });
+  }
+  if (raw.includes("Chat Completions API")) return t("provider.blurb_custom");
+  if (raw.startsWith("Removed custom")) return t("provider.blurb_removed");
+  return raw;
+}
+
+export function localizeProviderField(
+  field: ProviderFieldT,
+  info: Pick<ProviderInfo, "title" | "blurb"> | null | undefined,
+  t: TFunction,
+): { label: string; help?: string } {
+  const vendor = vendorName(info?.title);
+  if (field.key === "api_key" || /API key$/i.test(field.label)) {
+    return {
+      label: t("provider.field_api_key", { vendor: vendor || field.label.replace(/\s*API key$/i, "") }),
+      help: field.help || undefined,
+    };
+  }
+  if (field.key === "base_url" || field.key === "endpoint" || /^Endpoint$/i.test(field.label)) {
+    const responses = (info?.blurb || "").includes("Responses API");
+    const custom = (info?.blurb || "").includes("Chat Completions API");
+    const helpKey = custom
+      ? "provider.field_endpoint_help_custom"
+      : responses
+        ? "provider.field_endpoint_help_responses"
+        : "provider.field_endpoint_help";
+    return {
+      label: t("provider.field_endpoint"),
+      help: field.help ? t(helpKey, { vendor }) : undefined,
+    };
+  }
+  return { label: field.label, help: field.help || undefined };
 }
 
 /** "2h ago"-style label for a provider's last completion (null when never used).
@@ -528,9 +588,11 @@ export function ProviderForm({
   const testKey = requiredSecret ? requiredSecret.key : fieldsAll[0]?.key;
   if (!sel) return null;
 
-  const fieldRow = (f: ProviderFieldT, testable: boolean) => (
+  const fieldRow = (f: ProviderFieldT, testable: boolean) => {
+    const loc = localizeProviderField(f, info, t);
+    return (
     <div key={f.key}>
-      <label className={label}>{f.label}</label>
+      <label className={label}>{loc.label}</label>
       <div className="flex gap-2">
         <div className="relative flex-1 min-w-0">
           <input
@@ -571,9 +633,10 @@ export function ProviderForm({
           </button>
         )}
       </div>
-      {f.help && <p className="text-meta text-faint mt-1">{f.help}</p>}
+      {loc.help && <p className="text-meta text-faint mt-1">{loc.help}</p>}
     </div>
-  );
+    );
+  };
 
   return (
     <div>
@@ -587,7 +650,10 @@ export function ProviderForm({
           {status ?? (info ? ps.statusFor(info) : null)}
         </span>
       </div>
-      {(blurb ?? info?.blurb) && <p className="text-meta text-faint mt-1">{blurb ?? info?.blurb}</p>}
+      {(() => {
+        const text = localizeProviderBlurb(info, t, blurb);
+        return text ? <p className="text-meta text-faint mt-1">{text}</p> : null;
+      })()}
       {guided}
 
       {info?.auth === "oauth" &&
@@ -720,9 +786,10 @@ export function ProviderForm({
               {t("provider.custom_endpoint")} ⌄
             </button>
           );
+        const epLoc = localizeProviderField(ep, info, t);
         return (
           <div className="mt-4">
-            <label className={label}>{ep.label}</label>
+            <label className={label}>{epLoc.label}</label>
             <div className="relative">
               <input
                 className={input + " border-line"}
@@ -742,7 +809,7 @@ export function ProviderForm({
                 </span>
               )}
             </div>
-            {ep.help && <p className="text-meta text-faint mt-1">{ep.help}</p>}
+            {epLoc.help && <p className="text-meta text-faint mt-1">{epLoc.help}</p>}
           </div>
         );
       })()}

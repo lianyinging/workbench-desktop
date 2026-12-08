@@ -7,6 +7,7 @@ import {
   finalizeAutomationRun,
   getArtifacts,
   getBoard,
+  type ArtifactInfo,
   type Board,
   getHealth,
   getRecentWorkspaces,
@@ -78,16 +79,24 @@ import { itemsFromMessages } from "./itemsFromMessages";
 import { localizeServerNotice } from "./localizeServerNotice";
 import { addTurnUsage, emptyUsage, teamUsage, usageFromMessages } from "./usage";
 import { canonicalModel, canonicalModels, coworkerModels } from "./modelNames";
-import { streamMode } from "./streamGate";
+import { midTurn, streamMode } from "./streamGate";
 import { InboxItemCard, approvalItemFromParked } from "./components/InboxItemCard";
 import { isTauri, macosMajor, platformOS, subscribeFullscreen } from "./tauri";
 import { Icon } from "./components/Icon";
 import appLogo from "./assets/logo.png";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
+import { TranscriptMinimap } from "./components/TranscriptMinimap";
+import { StallAskCard } from "./components/StallAskCard";
+import { setArtifactPathHints, setArtifactPreviewSession } from "./components/Markdown";
 import { Composer } from "./components/Composer";
 import { PlanDock } from "./components/PlanDock";
 import { Markdown } from "./components/Markdown";
+import {
+  normalizeStallWatchdog,
+  STALL_WATCHDOG_DEFAULTS,
+  type StallWatchdogSettings,
+} from "./stallWatchdog";
 import { SessionIntro } from "./components/SessionIntro";
 import { FolderGate } from "./components/FolderGate";
 import { SessionSetupRow } from "./components/SessionSetupRow";
@@ -298,6 +307,19 @@ export function App() {
   // socket for good: no reconnect strip, the error notice in the transcript says why.
   const [sessionRefused, setSessionRefused] = useState(false);
   const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
+  runningRef.current = running;
+  // Bumped to re-run the send-time pin when returning to a live turn (items may be unchanged).
+  const [pinTick, setPinTick] = useState(0);
+  // Soft stall hint → ask card → optional auto-stop (prefs: stall_watchdog).
+  const [turnStallSlow, setTurnStallSlow] = useState(false);
+  const [stallAskOpen, setStallAskOpen] = useState(false);
+  const [stallWatchdog, setStallWatchdog] = useState<StallWatchdogSettings>(STALL_WATCHDOG_DEFAULTS);
+  const turnActiveAtRef = useRef(Date.now());
+  const stallAskShownRef = useRef(false);
+  const stallAutoStoppedRef = useRef(false);
+  const stallWatchdogRef = useRef(stallWatchdog);
+  stallWatchdogRef.current = stallWatchdog;
   // Transient "Compacting context…" indicator (OPE-27): set by the `compacting` event,
   // cleared by whatever the engine emits next — the summarizer call is otherwise a
   // multi-second silent stall mid-turn.
@@ -317,6 +339,7 @@ export function App() {
   const setStreaming = (value: string | ((s: string) => string)) => {
     streamingRef.current = typeof value === "function" ? value(streamingRef.current) : value;
     setStreamingState(streamingRef.current);
+    if (streamingRef.current) turnActiveAtRef.current = Date.now();
   };
   // The turn's live thinking text (reasoning_delta events) — same ref-mirror pattern.
   // Folded onto the assistant item when the message finalizes; cleared on turn_start.
@@ -325,6 +348,7 @@ export function App() {
   const setReasoningStream = (value: string) => {
     reasoningRef.current = value;
     setReasoningStreamState(value);
+    if (value) turnActiveAtRef.current = Date.now();
   };
   const [todo, setTodo] = useState<TodoItem[]>([]);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -545,9 +569,9 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleNav]);
-  // Count of files this Cowork conversation has produced — surfaces an "Artifacts (N)" button in
-  // the topbar when the side panel is hidden, so produced files are never buried.
-  const [artifactCount, setArtifactCount] = useState(0);
+  // Files this Cowork conversation has produced — topbar count + cards above the latest footer.
+  const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
+  const artifactCount = artifacts.length;
   // §32 deep link into the rail's Access section (the former Session-settings drawer): bumping
   // the key expands the section and scrolls it into view. Callers also un-hide the rail.
   const [accessKey, setAccessKey] = useState(0);
@@ -698,6 +722,14 @@ export function App() {
 
   const sessionRef = useRef<Session | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollPane, setScrollPane] = useState<HTMLDivElement | null>(null);
+  // Stable callback ref — an inline ref is called with null on every App re-render
+  // (rail toggle, stream ticks, …), which cleared scrollPane and remounted the minimap
+  // for a frame (visible flash when opening the right rail).
+  const bindScrollPane = useCallback((el: HTMLDivElement | null) => {
+    scrollRef.current = el;
+    setScrollPane((prev) => (prev === el ? prev : el));
+  }, []);
   // A message to auto-send once the next session connects — "Run now" task prompts, and
   // UX-029's deferred first send (folder resolved at send time → reconnect → message goes).
   const pendingPromptRef = useRef<{
@@ -893,6 +925,7 @@ export function App() {
         setModelContextWindows(s.model_context_windows || {});
         setContextBar(s.context_bar === true);
         setHideReasoningRunning(s.hide_reasoning_running === true);
+        setStallWatchdog(normalizeStallWatchdog(s.stall_watchdog));
         setModelReady(s.model_ready);
         if (s.surfaces) setSurfaces(s.surfaces);
       })
@@ -972,6 +1005,60 @@ export function App() {
     return () => window.clearTimeout(t);
   }, [modeChromeTip]);
 
+  // Stall watchdog: quiet running turn → soft warn → ask card → optional auto-stop.
+  // Defaults and thresholds come from Settings ▸ General (prefs.stall_watchdog).
+  useEffect(() => {
+    if (!running) {
+      setTurnStallSlow(false);
+      setStallAskOpen(false);
+      stallAskShownRef.current = false;
+      stallAutoStoppedRef.current = false;
+      return;
+    }
+    turnActiveAtRef.current = Date.now();
+    stallAskShownRef.current = false;
+    stallAutoStoppedRef.current = false;
+    setStallAskOpen(false);
+    setTurnStallSlow(false);
+    const id = window.setInterval(() => {
+      const cfg = stallWatchdogRef.current;
+      if (!cfg.enabled) {
+        setTurnStallSlow(false);
+        setStallAskOpen(false);
+        return;
+      }
+      const idle = Date.now() - turnActiveAtRef.current;
+      const warnMs = cfg.warn_sec * 1000;
+      const askMs = cfg.ask_sec * 1000;
+      const stopMs = cfg.auto_stop_sec * 1000;
+
+      if (cfg.auto_stop && idle >= stopMs && !stallAutoStoppedRef.current) {
+        stallAutoStoppedRef.current = true;
+        setStallAskOpen(false);
+        setTurnStallSlow(false);
+        sessionRef.current?.interrupt();
+        setItems((p) => [
+          ...p,
+          { kind: "notice", tone: "warn", text: t("app.notice.stalled"), retriable: true },
+        ]);
+        // Dead sockets may never emit interrupted/turn_done — clear the spinner locally.
+        window.setTimeout(() => setRunning(false), 2500);
+        return;
+      }
+      if (idle >= askMs) {
+        if (!stallAskShownRef.current) {
+          stallAskShownRef.current = true;
+          setStallAskOpen(true);
+        }
+        setTurnStallSlow(true);
+        return;
+      }
+      if (idle >= warnMs) setTurnStallSlow(true);
+      else setTurnStallSlow(false);
+    }, 4000);
+    return () => window.clearInterval(id);
+  }, [running, t]);
+
   // (re)connect when workspace, session, or agent changes
   useEffect(() => {
     if (booting) return; // wait until boot/resume settles the session before connecting
@@ -983,6 +1070,11 @@ export function App() {
     if (isCloudMode() && !machine) return;
     const handleEvent = (ev: WsEvent) => {
       const d = ev.data || {};
+      // Any engine traffic counts as turn progress for the stall watchdog.
+      turnActiveAtRef.current = Date.now();
+      setTurnStallSlow(false);
+      setStallAskOpen(false);
+      stallAskShownRef.current = false;
       // An interrupted/errored turn never emits assistant_message, so its streamed partial
       // would otherwise live only in the ephemeral buffer until the next turn_start wipes it
       // (owner-hit 2026-07-22). Promote it to a durable transcript item — the engine persists
@@ -1046,7 +1138,12 @@ export function App() {
           if (typeof d.running === "boolean") setRunning(d.running);
           // reasoning_delta is display-only and never replayed on reconnect. Clear any
           // leftover buffer from a previous session so「思考中」cannot show cross-session text.
-          if (d.running === true) setReasoningStream("");
+          // Returning to a live conversation: restore the send-time pin (user bubble at top).
+          if (d.running === true) {
+            setReasoningStream("");
+            pendingPinUserRef.current = true;
+            setPinTick((n) => n + 1);
+          }
           break;
         case "turn_start":
           setRunning(true);
@@ -1281,6 +1378,18 @@ export function App() {
           flushPartialStream();
           setItems((p) => [...p, { kind: "notice", tone: "warn", text: t("app.notice.interrupted") }]);
           break;
+        case "rewound": {
+          // WorkBuddy user-footnote rollback: server already truncated; rebuild the transcript.
+          flushPartialStream();
+          setRunning(false);
+          setStreaming("");
+          setReasoningStream("");
+          const msgs = Array.isArray(d.messages) ? d.messages : [];
+          setItems(itemsFromMessages(msgs));
+          setArtifacts([]);
+          setFootKey((k) => k + 1);
+          break;
+        }
         case "error":
           setPreparingSandbox(null); // a refused or failed sandbox build arrives here
           flushPartialStream();
@@ -1289,16 +1398,20 @@ export function App() {
             { kind: "notice", tone: "warn", text: t("app.notice.error") + (d.error || t("app.notice.unknown")), retriable: true },
           ]);
           break;
-        case "input_rejected":
+        case "input_rejected": {
+          // Prefer the real server reason; only fall back to the generic copy when
+          // the payload has no error (otherwise "@ file" rejections looked blank).
+          const detail = localizeServerNotice(d.error);
           setItems((p) => [
             ...p,
             {
               kind: "notice",
               tone: "warn",
-              text: localizeServerNotice(d.error, "app.notice.input_rejected"),
+              text: detail || t("app.notice.input_rejected"),
             },
           ]);
           break;
+        }
         case "step":
           // Recording events for the Steps panel (batched by the server every 100 ms).
           setStepsKey((k) => k + 1);
@@ -1338,8 +1451,11 @@ export function App() {
           // The socket came back after a drop: anything the engine did meanwhile
           // (turn tail, a prompt it parked and we promoted to the Inbox) is on the
           // server, not in this view — reload rather than trust the stream.
+          // A live turn stays pinned: the just-sent user bubble stays at the top.
+          const keepPin = runningRef.current;
           getSessionMessages(sessionId)
             .then((m) => {
+              if (keepPin) pendingPinUserRef.current = true;
               setItems(itemsFromMessages(m));
               setUsage(usageFromMessages(m));
             })
@@ -1384,63 +1500,323 @@ export function App() {
 
   // Stream-following (FB-004): auto-scroll only while the user is AT the bottom, so scrolling
   // up to read during a streaming turn sticks. `atBottomRef` is the live truth (per scroll
-  // event, no re-render); `following` mirrors it into state for the jump-to-latest pill.
-  // Programmatic smooth-scrolls fire scroll events of their own — while one is in flight
-  // (`autoScrollingRef`) they must not read as "the user scrolled up", or every stream tick
-  // would disengage its OWN follow. The animation only moves down, so a decreasing scrollTop
-  // mid-flight can only be the user taking over.
+  // event, no re-render). Jump-to-latest is toggled via DOM class — never setState on scroll,
+  // or the whole App re-renders mid-gesture and the trackpad feels sticky.
+  // Programmatic scrolls fire scroll events of their own — while one is in flight
+  // (`autoScrollingRef`) they must not read as "the user scrolled up". Instant (`auto`)
+  // follow keeps stream ticks from fighting finger momentum; smooth is only for the jump btn.
   const atBottomRef = useRef(true);
   const autoScrollingRef = useRef(false);
+  const autoScrollClearRafRef = useRef(0);
   const lastScrollTopRef = useRef(0);
-  const [following, setFollowing] = useState(true);
-  const scrollToBottom = () => {
+  const jumpBtnRef = useRef<HTMLButtonElement>(null);
+  const followRafRef = useRef(0);
+  const setJumpVisible = (show: boolean) => {
+    jumpBtnRef.current?.classList.toggle("is-visible", show);
+  };
+  /** Keep autoScrolling true across the scroll event that programmatic moves fire
+   *  (scroll listeners run after the assignment; clearing inline looked like user scroll).
+   *  Smooth bottom-jumps stay flagged until handleScroll sees atBottom. */
+  const markProgrammaticScroll = (untilBottom = false) => {
+    autoScrollingRef.current = true;
+    if (autoScrollClearRafRef.current) {
+      cancelAnimationFrame(autoScrollClearRafRef.current);
+      autoScrollClearRafRef.current = 0;
+    }
+    if (untilBottom) return;
+    autoScrollClearRafRef.current = requestAnimationFrame(() => {
+      autoScrollClearRafRef.current = requestAnimationFrame(() => {
+        autoScrollClearRafRef.current = 0;
+        autoScrollingRef.current = false;
+      });
+    });
+  };
+  const scrollToBottom = (smooth = false) => {
     const el = scrollRef.current;
     if (!el) return;
-    autoScrollingRef.current = true;
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    markProgrammaticScroll(smooth);
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  };
+  // Stream ticks fire many times per frame — coalesce follow into one rAF so layout
+  // isn't forced on every token (same end position, less jank while reading history).
+  // After send we pin the user bubble to the viewport top; hold off bottom-follow
+  // until the user jumps to latest or the turn ends. Spacer shrinks as the agent
+  // reply fills the space below (no permanent blank slab).
+  const pinHoldRef = useRef(false);
+  // User scrolled away while pinned: keep spacer/hold, stop rePin fighting them
+  // until they hit jump-to-latest (resume pin) or the turn ends.
+  const pinPausedRef = useRef(false);
+  const pinSpacerRef = useRef<HTMLDivElement | null>(null);
+  const pinUserElRef = useRef<HTMLElement | null>(null);
+  const PIN_PAD = 12;
+  const scheduleFollowBottom = () => {
+    if (pinHoldRef.current || !atBottomRef.current) return;
+    if (followRafRef.current) return;
+    followRafRef.current = requestAnimationFrame(() => {
+      followRafRef.current = 0;
+      if (pinHoldRef.current || !atBottomRef.current) return;
+      scrollToBottom(false);
+    });
   };
   const followLatest = () => {
+    // Mid-turn: jump resumes the pin instead of dumping to absolute bottom.
+    if (pinHoldRef.current && pinPausedRef.current) {
+      pinPausedRef.current = false;
+      syncPinSpacer();
+      rePinUserToTop();
+      setJumpVisible(false);
+      return;
+    }
+    pinHoldRef.current = false;
+    pinPausedRef.current = false;
+    pinUserElRef.current = null;
+    if (pinSpacerRef.current) pinSpacerRef.current.style.height = "0px";
     atBottomRef.current = true;
-    setFollowing(true);
-    scrollToBottom();
+    setJumpVisible(false);
+    scrollToBottom(true);
   };
+  /** Keep the pinned user bubble glued to the pane top (scroll-anchoring / spacer
+   *  shrink can otherwise nudge it). */
+  const rePinUserToTop = () => {
+    const pane = scrollRef.current;
+    const userEl = pinUserElRef.current;
+    if (!pane || !userEl || !userEl.isConnected || !pinHoldRef.current) return;
+    if (pinPausedRef.current) return;
+    const delta =
+      userEl.getBoundingClientRect().top - pane.getBoundingClientRect().top - PIN_PAD;
+    if (Math.abs(delta) <= 1) return;
+    markProgrammaticScroll();
+    pane.scrollTop += delta;
+    lastScrollTopRef.current = pane.scrollTop;
+  };
+  /** Remaining blank under the pinned user = viewport − user height − agent content below.
+   *  Must use layout sizes (clientHeight / offsetHeight), NOT the bubble's current
+   *  viewport Y — on send the bubble often sits at the bottom, and a viewport-relative
+   *  formula collapses the spacer to ~0 so pin-to-top cannot scroll far enough.
+   *  As thinking / tools / answer grow, `filled` rises and this room shrinks. */
+  const syncPinSpacer = () => {
+    const pane = scrollRef.current;
+    const spacer = pinSpacerRef.current;
+    const userEl = pinUserElRef.current;
+    if (!pane || !spacer || !userEl || !userEl.isConnected || !pinHoldRef.current) return 0;
+    // Document distance between user bubble and spacer (thinking / tools / answer).
+    const filled = Math.max(
+      0,
+      spacer.getBoundingClientRect().top - userEl.getBoundingClientRect().bottom,
+    );
+    const room = Math.max(
+      0,
+      Math.round(pane.clientHeight - userEl.offsetHeight - filled - PIN_PAD * 2),
+    );
+    const next = `${room}px`;
+    if (spacer.style.height !== next) spacer.style.height = next;
+    return room;
+  };
+  // After send: 1) expand bottom spacer, 2) align the user bubble to the viewport TOP.
+  const pendingPinUserRef = useRef(false);
+  const pinScrollRafRef = useRef(0);
+  const pinLatestUserToTop = () => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const nodes = scroller.querySelectorAll<HTMLElement>("[data-user-n]");
+    const target = nodes[nodes.length - 1];
+    if (!target) {
+      followLatest();
+      return;
+    }
+    if (pinScrollRafRef.current) {
+      cancelAnimationFrame(pinScrollRafRef.current);
+      pinScrollRafRef.current = 0;
+    }
+    pinHoldRef.current = true;
+    pinPausedRef.current = false;
+    pinUserElRef.current = target;
+    // Seed a full-viewport spacer first so scrollTop can actually reach the pin,
+    // then refine once layout settles (filled content may already be present).
+    const seed = Math.max(0, scroller.clientHeight - target.offsetHeight - PIN_PAD * 2);
+    if (pinSpacerRef.current) pinSpacerRef.current.style.height = `${seed}px`;
+    void scroller.offsetHeight;
+    syncPinSpacer();
+    void scroller.offsetHeight;
+
+    // Step 2 — after spacer layout, pin the user bubble to the top edge.
+    pinScrollRafRef.current = requestAnimationFrame(() => {
+      pinScrollRafRef.current = requestAnimationFrame(() => {
+        pinScrollRafRef.current = 0;
+        const pane = scrollRef.current;
+        if (!pane || !target.isConnected) return;
+        syncPinSpacer();
+        rePinUserToTop();
+        setJumpVisible(false);
+      });
+    });
+  };
+  // A different session is a fresh viewport — reset BEFORE the pin layout effect so a
+  // live-return pin request is not wiped by a later useEffect after paint.
+  useLayoutEffect(() => {
+    pinHoldRef.current = false;
+    pinPausedRef.current = false;
+    pinUserElRef.current = null;
+    atBottomRef.current = true;
+    setJumpVisible(false);
+    if (pinSpacerRef.current) pinSpacerRef.current.style.height = "0px";
+    // pendingPinUserRef is preserved for the pin effect below (return to a live turn).
+  }, [sessionId]);
+  useLayoutEffect(() => {
+    if (!pendingPinUserRef.current) return;
+    pendingPinUserRef.current = false;
+    pinLatestUserToTop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, pinTick]);
+  // While pinned: as thinking / tools / answer grow under the user bubble, eat the spacer.
+  useLayoutEffect(() => {
+    if (!pinHoldRef.current) return;
+    syncPinSpacer();
+    rePinUserToTop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, streaming, reasoningStream, running, preparingSandbox, compacting, turnStallSlow]);
+  // Catch non-React height changes (markdown layout, fonts, tool cards) so the
+  // placeholder keeps shrinking frame-by-frame as the reply fills downward.
+  useEffect(() => {
+    if (!running) return;
+    const pane = scrollRef.current;
+    if (!pane || typeof ResizeObserver === "undefined") return;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (!pinHoldRef.current) return;
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        syncPinSpacer();
+        rePinUserToTop();
+      });
+    });
+    // Pane border-box rarely changes; observe content children (not the spacer —
+    // resizing it would feedback into this observer) so growth actually notifies us.
+    const observeChildren = () => {
+      for (const child of Array.from(pane.children)) {
+        if (child === pinSpacerRef.current) continue;
+        ro.observe(child);
+      }
+    };
+    observeChildren();
+    const mo = new MutationObserver(observeChildren);
+    mo.observe(pane, { childList: true });
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      mo.disconnect();
+      ro.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running, sessionId]);
+  useEffect(() => {
+    return () => {
+      if (pinScrollRafRef.current) cancelAnimationFrame(pinScrollRafRef.current);
+      if (autoScrollClearRafRef.current) cancelAnimationFrame(autoScrollClearRafRef.current);
+    };
+  }, []);
+  // Release pin-hold when the turn ends so normal bottom-follow resumes.
+  useEffect(() => {
+    if (!running) {
+      pinHoldRef.current = false;
+      pinPausedRef.current = false;
+      pinUserElRef.current = null;
+      if (pinSpacerRef.current) pinSpacerRef.current.style.height = "0px";
+    }
+  }, [running]);
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const top = el.scrollTop;
-    const atBottom = el.scrollHeight - top - el.clientHeight < 48;
+    const dist = el.scrollHeight - top - el.clientHeight;
+    const spacerH = pinSpacerRef.current?.offsetHeight ?? 0;
+    // Trailing pin spacer is empty padding — treat "only spacer left below" as on-latest.
+    const onlySpacerBelow = spacerH > 0 && dist <= spacerH + 48;
+    const atBottom = dist < 48 || onlySpacerBelow;
+    // Programmatic pin / bottom-follow scrolls must not look like user intent
+    // (rePin often moves scrollTop upward — that used to clear autoScrolling mid-flight).
     if (autoScrollingRef.current) {
-      if (atBottom) autoScrollingRef.current = false; // landed
-      else if (top >= lastScrollTopRef.current) {
-        lastScrollTopRef.current = top; // still animating down — not the user
-        return;
-      } else autoScrollingRef.current = false; // moved UP mid-flight — user takeover
+      lastScrollTopRef.current = top;
+      atBottomRef.current = atBottom;
+      if (atBottom) autoScrollingRef.current = false;
+      return;
     }
     lastScrollTopRef.current = top;
     atBottomRef.current = atBottom;
-    setFollowing(atBottom);
+    // User scrolled the pinned bubble away: pause rePin (keep spacer / hold) so the
+    // pin mode isn't torn down — jump-to-latest resumes the glue.
+    if (pinHoldRef.current && pinUserElRef.current?.isConnected) {
+      const drift =
+        pinUserElRef.current.getBoundingClientRect().top -
+        el.getBoundingClientRect().top -
+        PIN_PAD;
+      if (Math.abs(drift) > 48) {
+        pinPausedRef.current = true;
+      } else if (Math.abs(drift) <= 1) {
+        pinPausedRef.current = false;
+      }
+    }
+    // Pin glued to top = on-latest. Paused pin or history scroll → show jump.
+    setJumpVisible(pinPausedRef.current || !(pinHoldRef.current || atBottom));
   };
-  // A different session is a fresh viewport — never inherit a scrolled-up state. Declared
-  // BEFORE the auto-scroll effect: when a session switch and its hydrated items land in one
-  // commit, the reset must run first or the stale ref would skip the initial bottom-scroll.
   useEffect(() => {
-    atBottomRef.current = true;
-    setFollowing(true);
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (atBottomRef.current) scrollToBottom();
+    scheduleFollowBottom();
+    return () => {
+      if (followRafRef.current) {
+        cancelAnimationFrame(followRafRef.current);
+        followRafRef.current = 0;
+      }
+    };
   }, [items, streaming]);
 
-  // Track produced-file count for the topbar "Artifacts" affordance (works even when the rail is
+  // Opening the right rail (or collapsing the nav for artifact preview) shrinks the
+  // chat column; markdown reflows and scrollHeight grows while scrollTop stays put —
+  // one frame of "jumped up", then anything that follows bottom looks like a second
+  // scroll. Pin synchronously on resize when the user was already at the bottom.
+  useLayoutEffect(() => {
+    const el = scrollPane;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      // Pin-hold owns the viewport (user bubble at the top). A resize must not
+      // yank it back to the bottom.
+      if (pinHoldRef.current || !atBottomRef.current) return;
+      autoScrollingRef.current = true;
+      el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [scrollPane]);
+
+  // Track produced files for the topbar + turn-footer cards (works even when the rail is
   // hidden, where the rail itself doesn't fetch). Cowork only; refreshes on file writes/turn end.
   useEffect(() => {
     if (agent !== "cowork" || surface !== "session") {
-      setArtifactCount(0);
+      setArtifacts([]);
       return;
     }
-    getArtifacts(sessionId).then((a) => setArtifactCount(a.length)).catch(() => {});
+    let live = true;
+    getArtifacts(sessionId)
+      .then((a) => {
+        if (live) setArtifacts(a);
+      })
+      .catch(() => {
+        if (live) setArtifacts([]);
+      });
+    return () => {
+      live = false;
+    };
   }, [agent, surface, sessionId, browserRefreshKey]);
+
+  // Align preview-cache session id as soon as the chat switches — before artifacts reload —
+  // so remounted image chips can hit the cache without a grey flash.
+  useEffect(() => {
+    setArtifactPreviewSession(sessionId);
+  }, [sessionId]);
+
+  // Feed abs paths to inline artifact chips (hover tip like WorkBuddy).
+  useEffect(() => {
+    setArtifactPathHints(artifacts, sessionId);
+  }, [artifacts, sessionId]);
 
   // Agent teams (OPE-96): the session's board — drives the rail section, the plan
   // gate, and the expanded overlay. Refreshes with the same cycle as artifacts
@@ -1534,6 +1910,7 @@ export function App() {
     // reaches the lead instead of bouncing off a blocked composer (owner-hit
     // 2026-08-16). The card buttons stay the approve/plain-decline paths.
     if (!unattended && pendingTeam?.kind === "teamreq" && !pendingTeam.resolved) {
+      pendingPinUserRef.current = true;
       setItems((p) => [...p, { kind: "user", text, ts: Date.now() / 1000 }]);
       respondTeam(false, text);
       return;
@@ -1543,6 +1920,7 @@ export function App() {
       pendingItemsReq?.kind === "itemsreq" &&
       !pendingItemsReq.resolved
     ) {
+      pendingPinUserRef.current = true;
       setItems((p) => [...p, { kind: "user", text, ts: Date.now() / 1000 }]);
       respondItemsReq(false, text);
       return;
@@ -1558,10 +1936,12 @@ export function App() {
     // Force-run shows exactly what the user typed: "/name rest". Must match the server's
     // `display` sidecar formula so the turn_start dedupe recognizes the local echo.
     const shown = skill ? `/${skill}${text ? ` ${text}` : ""}` : text;
+    pendingPinUserRef.current = true;
     setItems((p) => [...p, { kind: "user", text: shown, attachments, ts: Date.now() / 1000 }]);
     // The visible model rides along with the message (single source of truth per turn).
     sessionRef.current?.userMessage(text, attachments, model, skill);
-    followLatest(); // sending always re-engages stream-following, wherever the user had scrolled
+    // Pin the new user bubble to the top (see pendingPinUserRef + useLayoutEffect);
+    // do not jump to absolute bottom — that hid the just-sent content under the fold.
   };
   // Resolving a LIVE prompt also resolves its parked Inbox mirror server-side, but the polled
   // `sessionInbox` copy stays "pending" for up to a poll cycle — long enough for the docked
@@ -1627,6 +2007,24 @@ export function App() {
   };
   const prefillComposer = (text: string, attachments?: Attachment[]) =>
     setComposerPrefill((p) => ({ text, attachments, nonce: (p?.nonce ?? 0) + 1 }));
+  const editUserMessage = (item: Extract<Item, { kind: "user" }>, userN: number) => {
+    // WorkBuddy edit: put the message back in the composer and drop this turn onward.
+    prefillComposer(item.text, item.attachments);
+    if (running) sessionRef.current?.interrupt();
+    sessionRef.current?.rewindBefore({
+      ...(item.mid ? { mid: item.mid } : {}),
+      userN,
+    });
+  };
+  const rollbackUserMessage = (item: Extract<Item, { kind: "user" }>, userN: number) => {
+    const ok = window.confirm(t("transcript.rollback_confirm"));
+    if (!ok) return;
+    if (running) sessionRef.current?.interrupt();
+    sessionRef.current?.rewindBefore({
+      ...(item.mid ? { mid: item.mid } : {}),
+      userN,
+    });
+  };
   const interrupt = () => sessionRef.current?.interrupt();
   const retry = () => {
     // Optimistic running: turn_start confirms; a rejected retry still ends in turn_done.
@@ -1832,10 +2230,23 @@ export function App() {
   };
   const selectSession = async (id: string, ws: string, ag: string) => {
     setSurface("session"); // selecting a conversation always returns to the conversation view
-    setTodo([]);
-    setStreaming("");
-    setReasoningStream("");
-    setRunning(false);
+    // Remote homes: adopt the session's machine BEFORE the socket effect fires, so
+    // the reconnect rides the bridged path (row tag first, routing map as fallback).
+    const row = sessions.find((s) => s.session_id === id);
+    // Re-opening a conversation that is still running (same tab refresh, or leave &
+    // return while liveness is "working"): keep the turn and re-pin the latest user
+    // bubble to the top after the transcript reloads.
+    const liveReturn =
+      (id === sessionId && runningRef.current) || row?.liveness === "working";
+    if (!liveReturn) {
+      setTodo([]);
+      setStreaming("");
+      setReasoningStream("");
+      setRunning(false);
+    } else {
+      // Optimistic until `ready` confirms — avoids the !running effect clearing the pin.
+      setRunning(true);
+    }
     if (ag) setAgent(ag);
     setReviewerPaused(false);
     setDraftFolderPicked(false); // a resumed session's folder is inherited, not a pick
@@ -1845,9 +2256,6 @@ export function App() {
       setWorkspace(ws); // switch project to the session's folder
       setBranch(null);
     }
-    // Remote homes: adopt the session's machine BEFORE the socket effect fires, so
-    // the reconnect rides the bridged path (row tag first, routing map as fallback).
-    const row = sessions.find((s) => s.session_id === id);
     setMachine(row?.machine ?? machineOfSession(id));
     setSessionId(id);
     if (row?.machine_offline) {
@@ -1881,6 +2289,10 @@ export function App() {
     }
     try {
       const messages = await getSessionMessages(id);
+      if (liveReturn) {
+        pendingPinUserRef.current = true;
+        setPinTick((n) => n + 1);
+      }
       setItems(itemsFromMessages(messages));
       setUsage(usageFromMessages(messages));
     } catch {
@@ -2589,7 +3001,14 @@ export function App() {
                 </button>
               </div>
             )}
-            <div className="main-scroll" ref={scrollRef} onScroll={handleScroll}>
+            {!idle && (
+              <TranscriptMinimap scrollEl={scrollPane} refreshKey={`${sessionId}:${items.length}`} />
+            )}
+            <div
+              className="main-scroll"
+              ref={bindScrollPane}
+              onScroll={handleScroll}
+            >
               {idle ? (
                 agent === "cowork" ? (
                   <>
@@ -2694,12 +3113,23 @@ export function App() {
                     footers={agent !== "chat" ? footers : null}
                     footerSessionId={sessionId || undefined}
                     onFooterChange={setFooter}
+                    artifacts={agent === "cowork" ? artifacts : undefined}
+                    onViewAllArtifacts={
+                      agent === "cowork"
+                        ? () => {
+                            setRailHidden(false);
+                            setTeamViewOpen(false);
+                          }
+                        : undefined
+                    }
                     onOpenSteps={agent !== "chat" ? (ts, turnId) => {
                       setStepsAt((prev) => ({ ts, turnId, n: (prev?.n || 0) + 1 }));
                       setStepsOpen(true);
                       setTeamViewOpen(false);
                       setRailHidden(false);
                     } : undefined}
+                    onEditUser={editUserMessage}
+                    onRollbackUser={rollbackUserMessage}
                     // §33 ref #3: sub-threshold streamed text renders INSIDE the live turn
                     // group (header when collapsed, quiet line when expanded) — never as a
                     // floating paragraph.
@@ -2734,11 +3164,47 @@ export function App() {
                   {/* Compaction runs between provider turns (nothing streams during it), so
                       the transient takes over the waiting slot with a specific label. */}
                   {running && compacting && <WaitingForAgent label={t("app.compacting_context")} />}
+                  {/* Turn-start spinner; mid-turn the TurnGroup owns the pulse — unless the
+                      stall watchdog is already warning, so a hung MCP/tool still surfaces. */}
                   {running &&
                     !compacting &&
                     !reasoningStream &&
                     (!streaming || streamMode(streaming, items, running) === "hold") &&
-                    !lastItemIsAssistant(items) && <WaitingForAgent />}
+                    (!midTurn(items, running) || turnStallSlow) && (
+                      <WaitingForAgent label={turnStallSlow ? t("app.waiting_for_agent_slow") : undefined} />
+                    )}
+                  {running && stallAskOpen && (
+                    <div className="transcript">
+                      <StallAskCard
+                        quietSec={stallWatchdog.ask_sec}
+                        autoStopEnabled={stallWatchdog.auto_stop}
+                        autoStopSec={stallWatchdog.auto_stop_sec}
+                        onContinue={() => {
+                          turnActiveAtRef.current = Date.now();
+                          stallAskShownRef.current = false;
+                          setStallAskOpen(false);
+                          setTurnStallSlow(false);
+                        }}
+                        onStop={() => {
+                          stallAutoStoppedRef.current = true;
+                          setStallAskOpen(false);
+                          setTurnStallSlow(false);
+                          sessionRef.current?.interrupt();
+                          setItems((p) => [
+                            ...p,
+                            {
+                              kind: "notice",
+                              tone: "warn",
+                              text: t("app.notice.stalled_manual"),
+                              retriable: true,
+                            },
+                          ]);
+                          window.setTimeout(() => setRunning(false), 2500);
+                        }}
+                        onOpenSettings={() => openSettings("appearance")}
+                      />
+                    </div>
+                  )}
                   {streaming && streamMode(streaming, items, running) === "answer" && (
                     <div className="transcript">
                       <div className="bubble-assistant">
@@ -2748,90 +3214,97 @@ export function App() {
                       </div>
                     </div>
                   )}
+                  {/* Lets the latest user bubble scroll to the viewport top after send. */}
+                  <div
+                    ref={pinSpacerRef}
+                    className="transcript-pin-spacer"
+                    aria-hidden
+                  />
                 </>
               )}
             </div>
 
-            {/* Scrolled up while the transcript is still growing → offer the way back down.
-                Zero-height strip keeps the pill floating over the scroll area, above the
-                composer, without reserving layout space. */}
-            {!following && (running || !!streaming) && (
-              <div className="relative h-0 z-10">
+            {/* Floating composer dock: soft fade into the transcript + jump control in the
+                bleed zone (ref: content dissolves under the cabin, no hard cut). */}
+            <div className="composer-dock">
+              <div className="composer-jump-wrap">
                 <button
-                  className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-line bg-panel shadow-md text-meta text-muted hover:text-ink cursor-pointer whitespace-nowrap"
+                  ref={jumpBtnRef}
+                  type="button"
+                  className="composer-jump-btn"
                   data-testid="jump-to-latest"
                   onClick={followLatest}
+                  title={t("app.jump_to_latest")}
+                  aria-label={t("app.jump_to_latest")}
                 >
-                  <Icon name="chevronDown" size={13} />
-                  {t("app.jump_to_latest")}
+                  <Icon name="chevronDown" size={16} />
                 </button>
               </div>
-            )}
 
-            {modeChromeTip ? (
-              modeChromeTip.title ? (
-                <div className="notice notice-block" data-testid="mode-chrome-tip">
-                  <div className="notice-title">{modeChromeTip.title}</div>
-                  {modeChromeTip.text.split("\n\n").map((para, i) => (
-                    <p key={i}>{para}</p>
-                  ))}
-                </div>
-              ) : (
-                <div className="notice" data-testid="mode-chrome-tip">
-                  {modeChromeTip.text}
-                </div>
-              )
-            ) : null}
+              {modeChromeTip ? (
+                modeChromeTip.title ? (
+                  <div className="notice notice-block" data-testid="mode-chrome-tip">
+                    <div className="notice-title">{modeChromeTip.title}</div>
+                    {modeChromeTip.text.split("\n\n").map((para, i) => (
+                      <p key={i}>{para}</p>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="notice" data-testid="mode-chrome-tip">
+                    {modeChromeTip.text}
+                  </div>
+                )
+              ) : null}
 
-            {/* UX-029: per-session setup (coworker + folder) lives in its own quiet row
-                above the composer — never inside the per-message control row. One-time
-                pick: the whole row leaves after the first message; its facts move to the
-                session header. */}
-            {idle && !sessionId.startsWith("__run__") && (
-              <SessionSetupRow
-                personas={personas}
-                agent={agent}
-                coworkerLabel={agentCoworkerLabel}
-                coworkerLocked
-                showFolder={!cloudMode}
-                folderName={workspace && !tempWorkspace ? baseName(workspace) : null}
-                machines={machines}
-                machine={machine}
-                cloud={cloudMode}
-                onPickMachine={(id) => {
-                  setMachine(id);
-                  // A folder picked here belongs to one place: switching machines (or back to
-                  // this computer) drops it. The folder chip then takes a path on the new one.
-                  if (id !== machine) {
-                    setWorkspace(null);
-                    setBranch(null);
-                    setShowGate(false);
-                  }
-                }}
-                onPickCoworker={pickCoworker}
-                onPickFolder={pickDraftFolder}
-                onManage={() => openSettings("personas")}
-                onImport={() => {
-                  openSettings("personas");
-                  // Give the Settings page a beat to mount, then spotlight the Add section.
-                  window.setTimeout(
-                    () => window.dispatchEvent(new CustomEvent("ocw-focus-import")),
-                    250,
-                  );
-                }}
-              />
-            )}
-            {!connected && !booting && !sessionRefused && !currentRowOffline && !(isCloudMode() && !machine) && (
-              <div className="reconnecting-strip" data-testid="session-reconnecting" role="status">
-                {machine ? t("misc.app.machine_reconnecting") : t("misc.app.reconnecting")}
-                <span className="reconnecting-sub">
-                  {machine
-                    ? t("misc.app.machine_reconnecting_sub")
-                    : t("misc.app.reconnecting_sub")}
-                </span>
-              </div>
-            )}
-            <Composer
+              {/* UX-029: per-session setup (coworker + folder) lives in its own quiet row
+                  above the composer — never inside the per-message control row. One-time
+                  pick: the whole row leaves after the first message; its facts move to the
+                  session header. */}
+              {idle && !sessionId.startsWith("__run__") && (
+                <SessionSetupRow
+                  personas={personas}
+                  agent={agent}
+                  coworkerLabel={agentCoworkerLabel}
+                  coworkerLocked
+                  showFolder={!cloudMode}
+                  folderName={workspace && !tempWorkspace ? baseName(workspace) : null}
+                  machines={machines}
+                  machine={machine}
+                  cloud={cloudMode}
+                  onPickMachine={(id) => {
+                    setMachine(id);
+                    // A folder picked here belongs to one place: switching machines (or back to
+                    // this computer) drops it. The folder chip then takes a path on the new one.
+                    if (id !== machine) {
+                      setWorkspace(null);
+                      setBranch(null);
+                      setShowGate(false);
+                    }
+                  }}
+                  onPickCoworker={pickCoworker}
+                  onPickFolder={pickDraftFolder}
+                  onManage={() => openSettings("personas")}
+                  onImport={() => {
+                    openSettings("personas");
+                    // Give the Settings page a beat to mount, then spotlight the Add section.
+                    window.setTimeout(
+                      () => window.dispatchEvent(new CustomEvent("ocw-focus-import")),
+                      250,
+                    );
+                  }}
+                />
+              )}
+              {!connected && !booting && !sessionRefused && !currentRowOffline && !(isCloudMode() && !machine) && (
+                <div className="reconnecting-strip" data-testid="session-reconnecting" role="status">
+                  {machine ? t("misc.app.machine_reconnecting") : t("misc.app.reconnecting")}
+                  <span className="reconnecting-sub">
+                    {machine
+                      ? t("misc.app.machine_reconnecting_sub")
+                      : t("misc.app.reconnecting_sub")}
+                  </span>
+                </div>
+              )}
+              <Composer
               // Coworker is fixed on drafts (default / 「问一问」) — name lives in the
               // composer toolbar; the setup row no longer offers a switcher.
               coworkerLabel={agentCoworkerLabel}
@@ -2997,7 +3470,8 @@ export function App() {
                 ) : undefined
               }
             />
-                  </div>
+            </div>
+          </div>
           <RightRail
             teamView={stepsOpen && sessionId ? <StepsPanel sessionId={sessionId} refreshKey={stepsKey} openAt={stepsAt} conversation={items} onClose={() => setStepsOpen(false)} onOpenSession={(id) => { const w = sessions.find(s => s.session_id === id); if (w) void selectSession(w.session_id, w.workspace, w.agent); }} /> : teamViewOpen ? <TeamView openKey={boardRailKey} board={boardOwner === sessionId ? board : null} summary={teamSummary?.lead_session === sessionId ? teamSummary : null} initialItem={boardDetailId} initialWorkerId={teamWorkerId} initialWorkerFilter={teamWorkerFilter} onOpenFullSession={(id) => { const w = sessions.find(s => s.session_id === id); if (w) void selectSession(w.session_id, w.workspace, w.agent); }} sessionId={sessionId} sessions={sessions} machine={machine} machineName={curSession?.machine_name} onClose={() => { setTeamViewOpen(false); setBoardDetailId(null); setTeamWorkerId(null); setTeamWorkerFilter(null); }} onRefresh={() => { void refreshBoard(); setBrowserRefreshKey(k => k + 1); }} onOpenSteps={openTurnSteps} /> : undefined}
             active={surface === "session" && agent !== "chat" && !railHidden}

@@ -11,10 +11,10 @@ describe("localizeServerNotice mode markers", () => {
   it("maps Bypass / Ask / Auto-approve mode-on lines into Chinese", async () => {
     i18n.addResourceBundle("zh", "translation", zh, true, true);
     await i18n.changeLanguage("zh");
-    expect(localizeServerNotice("Bypass approvals is on.")).toBe("绕过审批已开启。");
-    expect(localizeServerNotice("Ask for approval is on.")).toBe("需审批已开启。");
-    expect(localizeServerNotice("Auto-approve is on.")).toBe("自动审批已开启。");
-    expect(localizeServerNotice("Discuss is on.")).toBe("讨论已开启。");
+    expect(localizeServerNotice("Bypass approvals is on.")).toBe("绕过审批已开启");
+    expect(localizeServerNotice("Ask for approval is on.")).toBe("需审批已开启");
+    expect(localizeServerNotice("Auto-approve is on.")).toBe("自动审批已开启");
+    expect(localizeServerNotice("Discuss is on.")).toBe("讨论已开启");
   });
 
   it("maps the Auto-approve explainer body", async () => {
@@ -29,6 +29,6 @@ describe("localizeServerNotice mode markers", () => {
 
   it("keeps English when the UI language is English", async () => {
     await i18n.changeLanguage("en");
-    expect(localizeServerNotice("Bypass approvals is on.")).toBe("Bypass approvals is on.");
+    expect(localizeServerNotice("Bypass approvals is on.")).toBe("Bypass approvals is on");
   });
 });

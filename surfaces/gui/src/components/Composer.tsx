@@ -1,9 +1,35 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getI18n, useTranslation } from "react-i18next";
 import type { Attachment, SessionUsage } from "../types";
-import { isPdfFile, readFile } from "../attach";
+import {
+  attachmentFromFile,
+  attachmentFromImagePath,
+  fileAbsPath,
+  filePathsFromClipboard,
+  isImageFile,
+  isImagePath,
+  isPdfFile,
+  pathFromFileUrl,
+  splitPasteFiles,
+} from "../attach";
+import { fileTypeIconUrl } from "../fileIcons";
+import { findMentionAt } from "../composerMentionEditor";
 import { ProjectBindMenu } from "./ProjectBindMenu";
-import { getSessionModelSettings, getSettings, inspectPdf, sessionSkills, setSessionModelSettings, type ModelControls, type SessionSkillRow } from "../api";
+import {
+  ComposerMentionDraft,
+  type ComposerMentionDraftHandle,
+} from "./ComposerMentionDraft";
+import {
+  getSessionModelSettings,
+  getSettings,
+  inspectPdf,
+  sessionSkills,
+  setSessionModelSettings,
+  suggestFiles,
+  type ModelControls,
+  type SessionSkillRow,
+  type SuggestedFile,
+} from "../api";
 import { formatTokens, totalTokens } from "../usage";
 import { clearDraft, loadDraft, saveDraft, type ComposerDraft } from "./composerDraft";
 import { Dropdown, type Option } from "./Dropdown";
@@ -18,6 +44,7 @@ import {
   stopDictation,
   type DictationStatus,
 } from "../tauri";
+import { ADD_TO_COMPOSER_EVENT } from "./Markdown";
 
 // Plan + Custom hidden for this release (owner ask 2026-07-22): Plan's approval flow isn't
 // polished enough to ship, and Custom (config.toml auto-allow rules) is a power-user mode
@@ -74,15 +101,55 @@ export function modeLabel(value: string): string {
 // Drop the provider prefix for display (anthropic:claude-opus-4-8 → claude-opus-4-8); full id on hover.
 const shortModel = (m: string) => (m.includes(":") ? m.split(":").slice(1).join(":") : m);
 
-// Identify an attachment by name + payload size so duplicates (e.g. the same file picked twice,
-// or a prefill applied twice) collapse to one chip.
-const attKey = (a: Attachment) =>
-  a.kind === "text"
-    ? `t:${a.name}:${a.text?.length ?? 0}`
-    : `${a.kind[0]}:${a.name}:${a.data_url?.length ?? 0}`;
+// Identify an attachment by name + payload/path so duplicates collapse to one chip.
+const attKey = (a: Attachment) => {
+  if (a.kind === "text") return `t:${a.name}:${a.text?.length ?? 0}`;
+  if (a.kind === "file") return `f:${a.name}:${a.path || ""}`;
+  return `${a.kind[0]}:${a.name}:${a.data_url?.length ?? 0}:${a.path || ""}`;
+};
+/** Stable chip id for the mention editor — real path, else a media: key so path-less paste stays inline. */
+const chipKey = (a: Attachment) => {
+  const p = (a.path || "").trim();
+  return p || `media:${attKey(a)}`;
+};
+/** Hover preview src for image chips in the draft (data URL or Tauri file src). */
+const imagePreviewUrlFor = (a: Attachment): string | undefined => {
+  if (a.data_url && (a.kind === "image" || isImagePath(a.name))) return a.data_url;
+  const path = (a.path || "").trim();
+  if (!path || (!isImagePath(path) && !isImagePath(a.name))) return undefined;
+  if (!(path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path))) return undefined;
+  const convert = (globalThis as { __TAURI__?: { core?: { convertFileSrc?: (p: string) => string } } })
+    .__TAURI__?.core?.convertFileSrc;
+  if (typeof convert === "function") return convert(path);
+  return path.startsWith("/")
+    ? `file://${encodeURI(path)}`
+    : `file:///${encodeURI(path.replace(/\\/g, "/"))}`;
+};
 const mergeAttachments = (cur: Attachment[], add: Attachment[]): Attachment[] => {
   const seen = new Set(cur.map(attKey));
   return [...cur, ...add.filter((a) => !seen.has(attKey(a)))].slice(0, 8);
+};
+/** Keep `@name` tokens unique when several clipboard blobs share a filename. */
+const uniqueChipName = (name: string, taken: Set<string>) => {
+  if (!taken.has(name)) return name;
+  const dot = name.lastIndexOf(".");
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  let i = 2;
+  while (taken.has(`${base}-${i}${ext}`)) i += 1;
+  return `${base}-${i}${ext}`;
+};
+/** Append missing `@name` tokens so every attachment can render as an inline chip. */
+const withChipTokens = (text: string, names: string[]) => {
+  let next = text;
+  for (const name of names) {
+    const token = `@${name}`;
+    if (next.includes(token)) continue;
+    // No auto space — chip glues to preceding prose or chip (`正文@a` / `@a@b`).
+    next = next.trimEnd() + token;
+  }
+  // Normalize drafts that still have spaces between consecutive chips.
+  return next.replace(/(@[^\s@]+)\s+(?=@)/g, "$1");
 };
 
 interface Props {
@@ -155,7 +222,7 @@ interface Props {
   prefill?: { text: string; attachments?: Attachment[]; nonce: number };
   // Changes when the active conversation changes; clears any unsent draft.
   resetKey?: string;
-  // Surface-specific hint shown in the empty textarea.
+  // Surface-specific hint shown in the empty contentEditable draft.
   placeholder?: string;
   // Per-session token usage (OPE-42) — absent/empty hides the usage chip entirely
   // (older servers, backends that don't report usage, fresh sessions).
@@ -211,11 +278,124 @@ export function Composer(props: Props) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slashQuery === null]);
+  const mentionDraftRef = useRef<ComposerMentionDraftHandle | null>(null);
+  /** Bumps on each addFiles start / submit clear so stale async landings are dropped. */
+  const attachGen = useRef(0);
+  const [caret, setCaret] = useState(0);
+  const [caretHint, setCaretHint] = useState<number | null>(null);
   const pickSkill = (s: SessionSkillRow) => {
     setPendingSkill(s);
     setText(`/${s.name} `);
-    textareaRef.current?.focus();
+    setCaretHint(`/${s.name} `.length);
+    setCaret(`/${s.name} `.length);
+    mentionDraftRef.current?.focus();
   };
+
+  // Every attachment is an inline chip in the contenteditable (same line box as the caret).
+  // Path-less media use a synthetic `media:…` chipKey so they never sit in an external pill row.
+  // Memoize: a fresh array every render re-triggers the mention editor layout effect.
+  const mentionAtts = useMemo(
+    () =>
+      attachments.map((a) => ({
+        name: a.name,
+        path: chipKey(a),
+        imagePreviewUrl: imagePreviewUrlFor(a),
+      })),
+    [attachments],
+  );
+
+  // `@` picker — only for a fresh `@query`. Chips already in the draft are done
+  // (no re-match / no suggest against landed tokens).
+  const atMention =
+    slashQuery !== null || !props.sessionId
+      ? null
+      : findMentionAt(caret, text, mentionAtts);
+  const atQuery = atMention ? atMention.query : null;
+  const [atFiles, setAtFiles] = useState<SuggestedFile[] | null>(null);
+  const [atIndex, setAtIndex] = useState(0);
+  const [atUnder, setAtUnder] = useState<string | null>(null);
+  useEffect(() => {
+    if (atQuery === null) {
+      setAtFiles(null);
+      setAtIndex(0);
+      setAtUnder(null);
+      return;
+    }
+    if (!props.sessionId) return;
+    let cancelled = false;
+    const handle = window.setTimeout(() => {
+      suggestFiles(props.sessionId!, atQuery, atUnder || "")
+        .then((list) => {
+          if (cancelled) return;
+          setAtFiles(list);
+          setAtIndex(0);
+        })
+        .catch(() => {
+          if (!cancelled) setAtFiles([]);
+        });
+    }, 80);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(handle);
+    };
+  }, [atQuery, atUnder, props.sessionId]);
+
+  const fileIcon = (f: SuggestedFile): Parameters<typeof Icon>[0]["name"] => {
+    if (f.dir) return "folder";
+    const ext = (f.name.split(".").pop() || "").toLowerCase();
+    if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return "image";
+    if (["html", "htm", "py", "js", "ts", "tsx", "jsx", "json", "css", "md"].includes(ext)) return "fileCode";
+    return "file";
+  };
+
+  /** Insert inline `@name` chip + path attachment (flowgame A — no byte upload). */
+  const pickAtFile = (f: SuggestedFile) => {
+    if (!props.sessionId || !atMention) return;
+    if (f.dir) {
+      const next = text.slice(0, atMention.start + 1);
+      setAtUnder(f.abs_path);
+      setText(next);
+      setCaret(atMention.start + 1);
+      setCaretHint(atMention.start + 1);
+      mentionDraftRef.current?.focus();
+      return;
+    }
+    const pathRef = f.abs_path || f.path;
+    const after = text.slice(atMention.start + 1 + atMention.query.length);
+    const inserted = `@${f.name}`;
+    // flowgame: trailing space after `@name` so the caret has a real landing
+    // (Blink otherwise parks after CE=false chip at the visual EOL / under the pill).
+    const spacer = after.startsWith(" ") || after.startsWith("\n") ? "" : " ";
+    const nextText = text.slice(0, atMention.start) + inserted + spacer + after;
+    const nextCaret = atMention.start + inserted.length + spacer.length;
+    setText(nextText);
+    setAttachments((cur) =>
+      mergeAttachments(cur, [{ kind: "file", name: f.name, path: pathRef }]),
+    );
+    // Chip is landed — close picker immediately; do not keep matching.
+    setAtFiles(null);
+    setAtUnder(null);
+    setAtIndex(0);
+    setCaret(nextCaret);
+    setCaretHint(nextCaret);
+    mentionDraftRef.current?.focus();
+  };
+
+  const removeMention = (path: string) => {
+    // Fallback when Draft couldn't remove the chip node itself (DOM-first path
+    // in ComposerMentionDraft handles × / Backspace and re-pins the caret).
+    const hit = mentionAtts.find((m) => m.path === path);
+    if (!hit) return;
+    const re = new RegExp(`@${hit.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s?`);
+    const at = text.search(re);
+    const nextText = text.replace(re, "").replace(/[ \t]{2,}/g, " ");
+    const nextCaret = Math.max(0, at < 0 ? Math.min(caret, nextText.length) : at);
+    setText(nextText);
+    setAttachments((cur) => cur.filter((a) => chipKey(a) !== path));
+    setCaret(nextCaret);
+    setCaretHint(nextCaret);
+  };
+
   const [dragging, setDragging] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   // UX-044: which "This session" submenu is open (bindings live server-side).
@@ -241,7 +421,6 @@ export function Composer(props: Props) {
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const noticeTimer = useRef<number | null>(null);
 
   // Latest draft, mirrored each render so unmount/cleanup and the session-switch effect can
@@ -260,7 +439,7 @@ export function Composer(props: Props) {
   };
 
   useLayoutEffect(() => {
-    const el = textareaRef.current;
+    const el = mentionDraftRef.current?.getElement();
     if (!el) return;
     el.style.height = "auto";
     // The cap must include the vertical PADDING: scrollHeight does, so a
@@ -270,11 +449,14 @@ export function Composer(props: Props) {
     const cs = getComputedStyle(el);
     const pad =
       (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-    const max = (parseFloat(cs.lineHeight) || 22) * 6 + pad;
+    const line = parseFloat(cs.lineHeight) || 22;
+    const max = line * 6 + pad;
     const next = Math.min(el.scrollHeight, max);
-    el.style.height = `${Math.max(next, 24)}px`;
+    // Floor matches CSS min-height so the cabin stays a tall writing surface.
+    const minH = parseFloat(cs.minHeight) || 90;
+    el.style.height = `${Math.max(next, minH)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-  }, [text]);
+  }, [text, attachments.length, mentionAtts.length]);
 
   // Persist the unsent draft per conversation: when the active session changes, save the
   // half-typed message / picked file under the session we're LEAVING, then restore whatever
@@ -292,10 +474,19 @@ export function Composer(props: Props) {
     const restored = loadDraft(next);
     // StrictMode replays effect cleanup before the restored state renders. Keep
     // that cleanup from persisting the initial empty state over the saved draft.
-    draftRef.current = restored ?? { text: "", attachments: [], skill: null };
-    setText(restored?.text ?? "");
-    setAttachments(restored?.attachments ?? []);
+    const restoredAtts = restored?.attachments ?? [];
+    const restoredText = withChipTokens(restored?.text ?? "", restoredAtts.map((a) => a.name));
+    draftRef.current = restored
+      ? { ...restored, text: restoredText, attachments: restoredAtts }
+      : { text: "", attachments: [], skill: null };
+    setText(restoredText);
+    setAttachments(restoredAtts);
     setPendingSkill(restored?.skill ?? null);
+    // Draft restore has no chips historically — push an explicit hint to paint
+    // (or clear) the contenteditable. Stale hint rAFs are ignored when pending
+    // caret was replaced (see ComposerMentionDraft).
+    setCaret(restoredText.length);
+    setCaretHint(restoredText.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.resetKey]);
 
@@ -325,9 +516,13 @@ export function Composer(props: Props) {
     // clear above AFTER a guarded prefill had applied, leaving the composer
     // empty. Re-applying is safe — setText is idempotent and the attachment
     // merge de-duplicates — and the [nonce] dep still scopes when this fires.
-    setText(p.text);
-    if (p.attachments?.length) setAttachments((cur) => mergeAttachments(cur, p.attachments!));
-    textareaRef.current?.focus();
+    const atts = p.attachments?.length ? p.attachments : [];
+    const nextText = atts.length ? withChipTokens(p.text, atts.map((a) => a.name)) : p.text;
+    setText(nextText);
+    if (atts.length) setAttachments((cur) => mergeAttachments(cur, atts));
+    setCaretHint(nextText.length);
+    setCaret(nextText.length);
+    mentionDraftRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.prefill?.nonce]);
 
@@ -398,11 +593,120 @@ export function Composer(props: Props) {
   // Attach-time PDF thresholds (Settings → Token savings): a PDF over the user's page or
   // size limit is REJECTED with a visible notice — never attached, never silently dropped.
   // The rationale is token cost: a big PDF re-rides every turn of the conversation.
+  const landInlineChips = (add: Attachment[]) => {
+    if (!add.length) return;
+    // Attachments first so onChange from imperative insert can resolve media: keys.
+    setAttachments((cur) => mergeAttachments(cur, add));
+    const mentions = add.map((a) => ({
+      name: a.name,
+      path: chipKey(a),
+      imagePreviewUrl: imagePreviewUrlFor(a),
+    }));
+    // In-place DOM insert — avoids innerHTML rebuild stutter on rapid paste/delete.
+    // insertMentions focuses and restores caret; do not focus() again (that parks caret at 0).
+    const ok = mentionDraftRef.current?.insertMentions(mentions);
+    if (!ok) {
+      // Fallback only when DOM insert failed (e.g. linearized @tokens). Do not
+      // focus() here — that parks caret at 0 before caretHint's layout rebuild.
+      setText((prev) => {
+        const next = withChipTokens(
+          prev,
+          add.map((a) => a.name),
+        );
+        setCaret(next.length);
+        setCaretHint(next.length);
+        return next;
+      });
+    }
+  };
+
+  const addPathMentions = (paths: string[]) => {
+    const unique = Array.from(new Set(paths.map((p) => p.trim()).filter(Boolean)));
+    if (!unique.length) return;
+    const taken = new Set(attachments.map((a) => a.name));
+    const add: Attachment[] = unique.map((path) => {
+      const base = path.split(/[/\\]/).pop() || path;
+      const name = uniqueChipName(base, taken);
+      taken.add(name);
+      return { kind: "file" as const, name, path };
+    });
+    landInlineChips(add);
+  };
+
+  /** Split a FileList into path chips vs media pills — never both for the same file. */
+  const attachDroppedOrPastFiles = (files: File[], uriPaths: string[] = []) => {
+    const { pathMentions, media, imagePaths } = splitPasteFiles(files, uriPaths);
+    if (pathMentions.length) addPathMentions(pathMentions);
+    if (media.length) void addFiles(media);
+    // Finder uri-list image paths with no File blob: load bytes so paste = access.
+    if (imagePaths.length) void addImagePaths(imagePaths);
+  };
+
+  const addImagePaths = async (paths: string[]) => {
+    const gen = ++attachGen.current;
+    const read = (
+      await Promise.all(paths.map((p) => attachmentFromImagePath(p)))
+    ).filter(Boolean) as Attachment[];
+    if (gen !== attachGen.current) return;
+    if (read.length) {
+      const taken = new Set(draftRef.current.attachments.map((a) => a.name));
+      const named = read.map((a) => {
+        const name = uniqueChipName(a.name, taken);
+        taken.add(name);
+        return name === a.name ? a : { ...a, name };
+      });
+      landInlineChips(named);
+      return;
+    }
+    // Couldn't read bytes (browser / sandbox) — fall back to path chips so the paste isn't silent.
+    addPathMentions(paths);
+  };
+
+  // Image card context menu → “添加到对话框”.
+  const addImagePathsRef = useRef(addImagePaths);
+  addImagePathsRef.current = addImagePaths;
+  const addPathMentionsRef = useRef(addPathMentions);
+  addPathMentionsRef.current = addPathMentions;
+  useEffect(() => {
+    const onAdd = (e: Event) => {
+      const d = (e as CustomEvent<{ path?: string; absPath?: string; name?: string }>).detail;
+      const p = (d?.absPath || d?.path || "").trim();
+      if (!p) return;
+      if (
+        /\.(png|jpe?g|gif|webp|svg|bmp|heic|heif)$/i.test(p) ||
+        /\.(png|jpe?g|gif|webp|svg)$/i.test(d?.name || "")
+      ) {
+        void addImagePathsRef.current([p]);
+      } else {
+        addPathMentionsRef.current([p]);
+      }
+    };
+    window.addEventListener(ADD_TO_COMPOSER_EVENT, onAdd);
+    return () => window.removeEventListener(ADD_TO_COMPOSER_EVENT, onAdd);
+  }, []);
+
   const addFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
+    const gen = ++attachGen.current;
+    // Images always inline (data_url) even with an abs path — paste means the model can see them.
+    // Other on-disk files stay `@` path chips; path-less non-images stay media.
+    const pathMentions: string[] = [];
+    const remaining: File[] = [];
+    for (const f of list) {
+      if (isImageFile(f)) {
+        remaining.push(f);
+        continue;
+      }
+      const path = fileAbsPath(f);
+      if (path) pathMentions.push(path);
+      else remaining.push(f);
+    }
+    if (pathMentions.length) addPathMentions(pathMentions);
+    if (!remaining.length) return;
+
     let maxPages = 20;
     let maxMb = 10;
-    if (list.some(isPdfFile)) {
+    if (remaining.some(isPdfFile)) {
       try {
         const s = await getSettings();
         if (s.pdf_max_pages) maxPages = s.pdf_max_pages;
@@ -411,8 +715,9 @@ export function Composer(props: Props) {
         /* offline settings fetch — fall back to defaults */
       }
     }
+    if (gen !== attachGen.current) return;
     const accepted: File[] = [];
-    for (const file of list) {
+    for (const file of remaining) {
       if (isPdfFile(file) && file.size > maxMb * 1024 * 1024) {
         showAttachNotice(
           t("composer.pdf_too_big", { name: file.name, mb: (file.size / 1024 / 1024).toFixed(1), limit: maxMb }),
@@ -421,8 +726,10 @@ export function Composer(props: Props) {
       }
       accepted.push(file);
     }
-    const read = (await Promise.all(accepted.map(readFile))).filter(Boolean) as Attachment[];
+    const read = (await Promise.all(accepted.map(attachmentFromFile))).filter(Boolean) as Attachment[];
+    if (gen !== attachGen.current) return;
     const next: Attachment[] = [];
+    const pathOnly: Attachment[] = [];
     for (const a of read) {
       if (a.kind === "pdf" && a.data_url) {
         const info = await inspectPdf(a.data_url).catch(() => null);
@@ -437,9 +744,24 @@ export function Composer(props: Props) {
           continue;
         }
       }
-      next.push(a);
+      if (a.kind === "file") pathOnly.push(a);
+      else next.push(a);
     }
-    if (next.length) setAttachments((a) => mergeAttachments(a, next));
+    if (gen !== attachGen.current) return;
+    if (pathOnly.length) addPathMentions(pathOnly.map((a) => a.path!).filter(Boolean));
+    if (next.length) {
+      // Path-less image/pdf/text: keep bytes for send, but land as inline chips (same line box).
+      const taken = new Set([
+        ...draftRef.current.attachments.map((a) => a.name),
+        ...pathOnly.map((a) => a.name),
+      ]);
+      const named = next.map((a) => {
+        const name = uniqueChipName(a.name, taken);
+        taken.add(name);
+        return name === a.name ? a : { ...a, name };
+      });
+      landInlineChips(named);
+    }
   };
 
   // The "+" menu offers typed shortcuts; each just narrows the OS picker's filter.
@@ -454,8 +776,8 @@ export function Composer(props: Props) {
   const needsModel = props.modelReady === false;
 
   const submit = () => {
-    // While the "/" popup is open the draft is a query, not a message — never send it.
-    if (slashQuery !== null) return;
+    // While the "/" or "@" popup is open the draft is a query, not a message — never send it.
+    if (slashQuery !== null || atQuery !== null) return;
     // The visible "/name " prefix is UI state, not message text — strip it for the send;
     // the skill rides as its own field. (Named `body`, not `t`, so it can't shadow i18n's t.)
     const skill = prefixIntact ? pendingSkill!.name : undefined;
@@ -474,6 +796,7 @@ export function Composer(props: Props) {
       return;
     }
     props.onSend(body, attachments, skill);
+    attachGen.current += 1;
     setText("");
     setAttachments([]);
     setPendingSkill(null);
@@ -510,6 +833,36 @@ export function Composer(props: Props) {
         return;
       }
     }
+    if (atQuery !== null) {
+      const rows = atFiles ?? [];
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setAtIndex((i) => Math.min(i + 1, Math.max(rows.length - 1, 0)));
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setAtIndex((i) => Math.max(i - 1, 0));
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (atMention) {
+          setText(
+            text.slice(0, atMention.start) +
+              text.slice(atMention.start + 1 + atMention.query.length),
+          );
+        }
+        setAtUnder(null);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+        e.preventDefault();
+        const chosen = rows[atIndex];
+        if (chosen) pickAtFile(chosen);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submit();
@@ -517,13 +870,34 @@ export function Composer(props: Props) {
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
-    const imgs = Array.from(e.clipboardData.items)
-      .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+    const dt = e.clipboardData;
+    // Finder/Explorer copy: File items and/or text/uri-list file:// lines — not only images.
+    const fromItems = Array.from(dt.items || [])
+      .filter((it) => it.kind === "file")
       .map((it) => it.getAsFile())
       .filter(Boolean) as File[];
-    if (imgs.length) {
+    const fromList = Array.from(dt.files || []);
+    const files = fromItems.length ? fromItems : fromList;
+    const uriPaths = filePathsFromClipboard(dt);
+
+    if (files.length || uriPaths.length) {
       e.preventDefault();
-      addFiles(imgs);
+      attachDroppedOrPastFiles(files, uriPaths);
+      return;
+    }
+    // Single absolute path pasted as plain text.
+    const plain = (() => {
+      try {
+        return (dt.getData("text/plain") || "").trim();
+      } catch {
+        return "";
+      }
+    })();
+    if (!plain || plain.includes("\n")) return;
+    const fromUrl = pathFromFileUrl(plain);
+    if (fromUrl || plain.startsWith("/") || /^[A-Za-z]:[\\/]/.test(plain)) {
+      e.preventDefault();
+      addPathMentions([fromUrl || plain]);
     }
   };
 
@@ -539,7 +913,7 @@ export function Composer(props: Props) {
           setText((draft) => (draft.trim() ? `${draft.trimEnd()} ${transcript.trim()}` : transcript.trim()));
         }
         setDictation(await getDictationStatus());
-        textareaRef.current?.focus();
+        mentionDraftRef.current?.focus();
         return;
       }
 
@@ -587,8 +961,7 @@ export function Composer(props: Props) {
     };
   });
 
-  const iconBtn =
-    "w-7 h-7 grid place-items-center rounded-md text-faint hover:text-ink hover:bg-paper shrink-0";
+  const iconBtn = "composer-icon-btn shrink-0";
 
   // UX-048: the model pill shows the model NAME; provider and the context line live in its
   // tooltip. Curated labels read "Claude Sonnet 4.6 · Anthropic" — the part before the dot is
@@ -632,7 +1005,7 @@ export function Composer(props: Props) {
   const hasContent = text.trim().length > 0 || attachments.length > 0 || !!pendingSkill;
 
   return (
-    <div className="composer-wrap px-6 pb-5 pt-4">
+    <div className="composer-wrap px-6 pb-2 pt-1">
       {props.statusSlot && <div className="max-w-3xl mx-auto mb-3">{props.statusSlot}</div>}
       {props.approvalSlot}
 
@@ -659,21 +1032,12 @@ export function Composer(props: Props) {
         </div>
       )}
 
-      {/* Attachments preview — a strip ABOVE the input box (mock/Claude-style). */}
-      {attachments.length > 0 && (
-        <div className="max-w-3xl mx-auto mb-1.5 flex flex-wrap gap-2">
-          {attachments.map((a, i) => (
-            <AttachChip key={i} a={a} onRemove={() => setAttachments((all) => all.filter((_, j) => j !== i))} />
-          ))}
-        </div>
-      )}
-
       {props.teamSlot}
       {props.planSlot}
       <div
         className={
-          "composer max-w-3xl mx-auto rounded-2xl border border-ink/[0.08] bg-panel shadow-[0_1px_2px_rgba(0,0,0,0.03),0_4px_14px_-10px_rgba(0,0,0,0.08)]" +
-          (props.planSlot ? " rounded-t-none" : "") +
+          "composer composer-cabin max-w-3xl mx-auto" +
+          (props.planSlot ? " cabin-flush-top" : "") +
           (dragging ? " dragging" : "")
         }
         onDragOver={(e) => {
@@ -684,32 +1048,40 @@ export function Composer(props: Props) {
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
-          if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+          const files = Array.from(e.dataTransfer.files || []);
+          const uriPaths = filePathsFromClipboard(e.dataTransfer);
+          if (!files.length && !uriPaths.length) return;
+          attachDroppedOrPastFiles(files, uriPaths);
         }}
       >
-        {/* "/" force-run popup — in-flow above the textarea; rows are the session's
-            effective menu only (muted/disabled skills never appear). */}
+        {/* "/" force-run popup — floats above the cabin like the `@` file picker. */}
         {slashQuery !== null && (
-          <div className="px-2 pt-2" data-testid="skill-popup" role="listbox" aria-label={t("onmachine.composer.skills_aria")}>
+          <div
+            className="composer-at-popup"
+            data-testid="skill-popup"
+            role="listbox"
+            aria-label={t("onmachine.composer.skills_aria")}
+          >
             {slashSkills === null ? (
-              <div className="px-2 py-1.5 text-meta text-faint">{t("onmachine.composer.skills_loading")}</div>
+              <div className="px-2.5 py-2 text-meta text-faint">{t("onmachine.composer.skills_loading")}</div>
             ) : slashMatches.length === 0 ? (
-              <div className="px-2 py-1.5 text-meta text-faint">{t("onmachine.composer.skills_none")}</div>
+              <div className="px-2.5 py-2 text-meta text-faint">{t("onmachine.composer.skills_none")}</div>
             ) : (
               slashMatches.map((s, i) => (
                 <button
                   key={s.name}
+                  type="button"
                   role="option"
                   aria-selected={i === slashIndex}
-                  className={
-                    "w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-lg " +
-                    (i === slashIndex ? "bg-paper" : "hover:bg-paper")
-                  }
+                  className={"composer-at-row" + (i === slashIndex ? " is-active" : "")}
+                  onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => setSlashIndex(i)}
                   onClick={() => pickSkill(s)}
                 >
-                  <span className="text-ui font-medium text-accent shrink-0">/{s.name}</span>
-                  <span className="text-meta text-faint truncate flex-1">{s.description}</span>
+                  <span className="composer-at-name text-accent">/{s.name}</span>
+                  <span className="composer-at-path" title={s.description}>
+                    {s.description}
+                  </span>
                   <span className="text-label px-1.5 py-0.5 rounded-full border border-line text-faint shrink-0">
                     {s.scope}
                   </span>
@@ -718,33 +1090,136 @@ export function Composer(props: Props) {
             )}
           </div>
         )}
-        <textarea
-          aria-label={props.placeholder}
-          ref={textareaRef}
-          className="w-full block px-3.5 pt-3.5 pb-1.5 text-body"
-          placeholder={
-            props.gateOpen
-              ? t(props.gateKind === "question" ? "composer.placeholder_question" : "composer.placeholder_gate")
-              : props.placeholder || t("composer.placeholder")
-          }
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKey}
-          onPaste={onPaste}
-          rows={1}
-        />
+        {/* "@" workspace file picker — floats above the cabin (not in-flow). */}
+        {atQuery !== null && (
+          <div
+            className="composer-at-popup"
+            data-testid="file-at-popup"
+            role="listbox"
+            aria-label={t("composer.at_files_aria")}
+          >
+            {atUnder && (
+              <button
+                type="button"
+                className="composer-at-row text-muted"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setAtUnder(null);
+                  const next = text.slice(0, atMention!.start + 1);
+                  setText(next);
+                  setCaret(atMention!.start + 1);
+                  setCaretHint(atMention!.start + 1);
+                  mentionDraftRef.current?.focus();
+                }}
+              >
+                <Icon name="folder" size={15} className="shrink-0 text-faint" />
+                <span className="composer-at-name">{t("composer.at_files_back")}</span>
+                <span className="composer-at-path" title={atUnder}>
+                  {atUnder}
+                </span>
+              </button>
+            )}
+            {atFiles === null ? (
+              <div className="px-2.5 py-2 text-meta text-faint">{t("composer.at_files_loading")}</div>
+            ) : atFiles.length === 0 ? (
+              <div className="px-2.5 py-2 text-meta text-faint">{t("composer.at_files_none")}</div>
+            ) : (
+              atFiles.map((f, i) => {
+                const typeIco = !f.dir ? fileTypeIconUrl(f.name) : undefined;
+                return (
+                <button
+                  key={f.abs_path}
+                  type="button"
+                  role="option"
+                  aria-selected={i === atIndex}
+                  className={"composer-at-row" + (i === atIndex ? " is-active" : "")}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setAtIndex(i)}
+                  onClick={() => pickAtFile(f)}
+                >
+                  {typeIco ? (
+                    <img
+                      src={typeIco}
+                      alt=""
+                      className="shrink-0"
+                      style={{ width: 16, height: 16, objectFit: "contain" }}
+                    />
+                  ) : (
+                    <Icon name={fileIcon(f)} size={15} className="shrink-0 text-muted" />
+                  )}
+                  <span className="composer-at-name">{f.name}</span>
+                  <span className="composer-at-path" title={f.abs_path}>
+                    {f.abs_path}
+                  </span>
+                </button>
+                );
+              })
+            )}
+          </div>
+        )}
+        {/* All attachments (path + path-less media) render as inline chips inside the draft. */}
+        <div
+          className="composer-draft"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) mentionDraftRef.current?.focus();
+          }}
+        >
+          <ComposerMentionDraft
+            ref={mentionDraftRef}
+            text={text}
+            mentions={mentionAtts}
+            skillName={pendingSkill?.name ?? null}
+            caretHint={caretHint}
+            onCaretHintApplied={() => setCaretHint(null)}
+            ariaLabel={props.placeholder}
+            placeholder={
+              mentionAtts.length
+                ? ""
+                : props.gateOpen
+                  ? t(props.gateKind === "question" ? "composer.placeholder_question" : "composer.placeholder_gate")
+                  : props.placeholder || t("composer.placeholder")
+            }
+            onChange={(nextText, nextMentions) => {
+              setText(nextText);
+              setAttachments((cur) => {
+                const byKey = new Map(cur.map((a) => [chipKey(a), a]));
+                const kept: Attachment[] = [];
+                const seen = new Set<string>();
+                for (const m of nextMentions) {
+                  if (seen.has(m.path)) continue;
+                  seen.add(m.path);
+                  const prev = byKey.get(m.path);
+                  if (prev) {
+                    kept.push(prev.name === m.name ? prev : { ...prev, name: m.name });
+                    continue;
+                  }
+                  // New path mention from typed `@` re-chip (no prior attachment row).
+                  if (!m.path.startsWith("media:")) {
+                    kept.push({ kind: "file", name: m.name, path: m.path });
+                  }
+                }
+                return kept.slice(0, 8);
+              });
+            }}
+            onCaretChange={setCaret}
+            onKeyDown={onKey}
+            onPaste={onPaste}
+            onRemoveMention={removeMention}
+            onRemoveSkill={() => setPendingSkill(null)}
+          />
+        </div>
 
-        {/* Three-control row (§22): + attach · Mode ⌄ …(right)… model (fresh only) · send */}
-        <div className="px-2.5 pb-2.5 pt-1 flex min-w-0 items-center gap-1.5">
+        {/* Cabin toolbar: left = capabilities / mode · right = model / voice / send */}
+        <div className="composer-toolbar px-2.5 pb-2.5 pt-0.5 flex min-w-0 items-center gap-1">
           {/* + attach menu */}
           <div className="relative">
             <button
-              className={iconBtn + (attachMenuOpen ? " bg-paper text-ink" : "")}
+              className={iconBtn + (attachMenuOpen ? " is-active" : "")}
               title={t("composer.attach")}
               aria-label={t("composer.attach")}
               onClick={() => setAttachMenuOpen((v) => !v)}
             >
-              <Icon name="plus" size={17} />
+              <Icon name="plus" size={18} className="composer-tool-ico" />
             </button>
             {attachMenuOpen && (
               <>
@@ -845,12 +1320,12 @@ export function Composer(props: Props) {
             !props.followsLead &&
             props.coworkerLabel?.trim() && (
             <span
-              className="pill chip max-w-[9rem] cursor-default shrink-0"
+              className="composer-coworker-chip max-w-[9rem] cursor-default shrink-0"
               title={t("composer.coworker_current", { name: props.coworkerLabel.trim() })}
               data-testid="composer-coworker"
             >
-              <Icon name="user" size={13} className="text-muted shrink-0" />
-              <span className="pill-label truncate">{props.coworkerLabel.trim()}</span>
+              <Icon name="user" size={12} className="shrink-0 opacity-70" />
+              <span className="truncate">{props.coworkerLabel.trim()}</span>
             </span>
           )}
 
@@ -925,9 +1400,9 @@ export function Composer(props: Props) {
               <button
                 className={
                   iconBtn +
-                  (dictation?.recording ? " bg-red-50 text-red-600 hover:bg-red-100" : "") +
-                  (dictationBusy ? " opacity-60" : "") +
-                  (!voiceReady && !dictation?.recording ? " opacity-40" : "")
+                  (dictation?.recording ? " is-recording" : "") +
+                  (dictationBusy ? " is-busy" : "") +
+                  (!voiceReady && !dictation?.recording ? " is-disabled" : "")
                 }
                 onClick={() => void toggleDictation()}
                 disabled={!!dictationBusy}
@@ -942,36 +1417,57 @@ export function Composer(props: Props) {
                 aria-label={dictation?.recording ? t("composer.voice.stop_dictation") : voiceReady ? t("composer.voice.start_dictation_btn") : t("composer.voice.configure")}
                 aria-disabled={!voiceReady && !dictation?.recording}
               >
-                <Icon name={dictation?.recording ? "stop" : "mic"} size={16} />
+                <Icon
+                  name={dictation?.recording ? "stop" : "mic"}
+                  size={dictation?.recording ? 14 : 17}
+                  className="composer-tool-ico"
+                />
               </button>
             )}
 
             {/* send / stop — a pending gate re-opens Send: the reply resolves it */}
             {props.running && !props.gateOpen ? (
-              <button className="btn danger shrink-0" onClick={props.onInterrupt}>
-                {t("composer.stop")}
+              <button className="composer-send is-stop shrink-0" onClick={props.onInterrupt} aria-label={t("composer.stop")}>
+                <svg className="composer-stop-ico" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2.5" />
+                </svg>
               </button>
             ) : (
               <button
                 className={
-                  "w-7 h-7 rounded-full grid place-items-center shrink-0 transition-colors " +
+                  "composer-send shrink-0 " +
                   (hasContent && props.connected && !dictation?.recording && !dictationBusy
-                    ? "bg-accent text-white hover:brightness-105"
-                    : "bg-paper border border-line text-faint")
+                    ? "is-ready"
+                    : "is-idle")
                 }
                 onClick={submit}
                 disabled={!props.connected || !!dictation?.recording || !!dictationBusy}
                 title={needsModel ? t("composer.connect_to_send") : undefined}
                 aria-label={t("common.send")}
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 19V5M5 12l7-7 7 7" />
+                <svg
+                  className="composer-send-ico"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 19.25V6.5" />
+                  <path d="M6.75 11.75 12 6.5l5.25 5.25" />
                 </svg>
               </button>
             )}
           </div>
         </div>
       </div>
+      <p className="composer-disclaimer max-w-3xl mx-auto" aria-hidden="true">
+        {t("composer.disclaimer")}
+      </p>
       <span className="sr-only" role="status" aria-live="polite">
         {dictation?.recording ? t("composer.listening_sr", { time: recordingTime }) : dictationBusy || ""}
       </span>
@@ -1059,28 +1555,39 @@ function ModeMenu({
     (o) => !o.gated || autoApproveEnabled || o.value === canonical,
   );
   const current = PERMISSION_OPTIONS.find((o) => o.value === canonical);
+  // Status-colored permission chip (cabin restyle): bypass reads hot; ask/auto stay quieter.
+  const tone =
+    canonical === "bypass-approvals"
+      ? "bypass"
+      : canonical === "auto-approve"
+        ? "auto"
+        : canonical === "discuss"
+          ? "discuss"
+          : "ask";
+  const modeIcon: "warning" | "shield" = current?.caution || tone === "bypass" ? "warning" : "shield";
   return (
     <div className="relative">
-      {/* Borderless, and it names the CHOSEN mode (owner ask 2026-07-11, competitor composer
-          comparison): "Ask for approval ⌄" not a generic "Mode ⌄" pill. aria-label stays
-          "Mode" so the accessible name is stable across mode changes. */}
+      {/* Names the CHOSEN mode (owner ask 2026-07-11): "Ask for approval ⌄", not a generic
+          "Mode ⌄". Cabin restyle wraps it as a tinted chip so risk level is glanceable. */}
       <button
-        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-meta text-muted hover:text-ink hover:bg-paper shrink-0"
+        className={"mode-chip mode-chip--" + tone + " shrink-0"}
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={t("composer.mode_label")}
+        data-testid="mode-chip"
         title={
           `${t("composer.mode_label")}: ${current ? t(current.label) : mode}` +
           (reviewerPaused && mode === "auto-approve" ? " · " + t("composer.reviewer_paused_tip") : "") +
           (unattended ? " · " + t("composer.approvals_to_inbox") : "")
         }
       >
-        {current ? t(current.label) : mode}
+        <Icon name={modeIcon} size={13} className="mode-chip-ico shrink-0" />
+        <span className="mode-chip-label">{current ? t(current.label) : mode}</span>
         {reviewerPaused && mode === "auto-approve" && (
-          <span className="text-label text-warnInk" data-testid="mode-paused">· {t("composer.paused")}</span>
+          <span className="mode-chip-paused" data-testid="mode-paused">· {t("composer.paused")}</span>
         )}
-        <Icon name="chevronDown" size={11} className="text-faint" />
+        <Icon name="chevronDown" size={11} className="mode-chip-caret" />
       </button>
       {open && (
         <>
@@ -1165,26 +1672,6 @@ function attachItem(icon: "image" | "file" | "fileCode", label: string, onClick:
     </button>
   );
 }
-
-function AttachChip({ a, onRemove }: { a: Attachment; onRemove: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <div className={"attach-chip" + (a.kind === "image" ? " img" : "")}>
-      {a.kind === "image" ? (
-        <img src={a.data_url} alt={a.name} />
-      ) : (
-        <>
-          <Icon name="file" size={13} />
-          <span className="attach-name">{a.name}</span>
-        </>
-      )}
-      <button className="attach-x" onClick={onRemove} title={t("common.remove")}>
-        ✕
-      </button>
-    </div>
-  );
-}
-
 
 // UX-056: beside the model, this session's reasoning effort (a grey pill showing the
 // level; click for a slider over the model's own levels) and thinking switch (a brain;

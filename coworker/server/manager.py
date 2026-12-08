@@ -1055,6 +1055,7 @@ class SessionManager:
             skill_filter=lambda sid=session_id, w=ws, a=agent_name: (
                 self.effective_skill_names(sid, w, agent=a)
             ),
+            image_model_resolver=self.resolve_image_model,
             # Persona-carried skills (OPE-58): the bundle's skills/ dir joins the loader
             # so its skills are readable, not just listed.
             extra_skill_dirs=(
@@ -4221,54 +4222,50 @@ class SessionManager:
             return Path(workspace).expanduser().resolve()
         return None
 
+    # Tool-result spills (toolresult.py): `{step:04d}-{tool}-{field}.txt` under
+    # scratch/tool-output — mid-turn intermediates, not user deliverables.
+    _TOOL_SPILL_NAME = re.compile(r"^\d{4}-[A-Za-z0-9_.-]+\.(txt|json)$")
+    # Agent/MCP working dumps (e.g. tx_quote_raw.txt) — not final handoffs.
+    _INTERMEDIATE_ARTIFACT_NAME = re.compile(
+        r"(?i)(?:^|[_.-])(?:raw|tmp|temp|cache|partial|scratch)(?:[_.-]|$)"
+    )
+
     def list_artifacts(self, session_id: str) -> list[dict[str, Any]]:
         root = self._artifact_scan_root(session_id)
         if root is None or not root.is_dir():
             return []
         out: list[dict[str, Any]] = []
-        suffixes = {
-            ".md",
-            ".markdown",
-            ".html",
-            ".htm",
-            ".txt",
-            ".json",
-            ".csv",
-            ".tsv",
-            ".py",
-            ".js",
-            ".ts",
-            ".tsx",
-            ".css",
-            ".png",
-            ".jpg",
-            ".jpeg",
-            ".webp",
-            ".gif",
-            ".pdf",
-            ".xlsx",
-            ".xls",
-            ".pptx",
-            ".ppt",
-            ".pptm",
-            ".docx",
-            ".doc",
-            ".docm",
-        }
         # os.walk with in-place pruning, NOT rglob: rglob descends first and filters after,
         # so a home-directory workspace walked into ~/Library and tripped the macOS App Data
         # TCC prompt ("OpenWorker would like to access data from other apps") on every turn.
         # Pruning here means those directories are never entered at all.
         from ..tools.search import OS_DATA_DIRS
 
-        skip = {"node_modules", "target", "dist", "__pycache__"} | OS_DATA_DIRS
+        # tool-output = bounded tool-result spills; never show as "产出文件".
+        skip = {
+            "node_modules",
+            "target",
+            "dist",
+            "__pycache__",
+            "tool-output",
+            "tmp",
+            "temp",
+            "cache",
+            ".cache",
+        } | OS_DATA_DIRS
         for dirpath, dirs, files in os.walk(root):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skip]
             for name in files:
                 if name.startswith("."):
                     continue
+                # Spill files sometimes land at scratch root with the same naming.
+                if self._TOOL_SPILL_NAME.match(name):
+                    continue
+                stem = Path(name).stem
+                if self._INTERMEDIATE_ARTIFACT_NAME.search(stem):
+                    continue
                 path = Path(dirpath) / name
-                if path.suffix.lower() not in suffixes:
+                if path.suffix.lower() not in self._ARTIFACT_SUFFIXES:
                     continue
                 try:
                     st = path.stat()
@@ -4292,7 +4289,210 @@ class SessionManager:
         out.sort(key=lambda a: a["modified_at"], reverse=True)
         return out[:80]
 
+    def suggest_files(
+        self, session_id: str, q: str = "", under: str = ""
+    ) -> dict[str, Any]:
+        """Composer `@` file picker: list files/dirs under the WORKSPACE only.
+
+        OpenWorker scratch (under the scratch base — including when it is the session's
+        primary root) is never listed: mid-turn intermediates and orphan temp folders
+        are not @ fodder. Real workspace + user-granted extra roots only. Empty `q` →
+        children of `under` (or workspace top level); non-empty `q` → name substring
+        match, depth-capped. Newest / dirs-first, capped.
+        """
+        from ..tools.search import OS_DATA_DIRS
+
+        roots_meta = self.get_roots(session_id)
+        root_paths: list[Path] = []
+        for r in roots_meta:
+            p = Path(str(r.get("path", ""))).expanduser()
+            if not p.is_dir():
+                continue
+            label = str(r.get("label") or "")
+            # Scratch is always out — primary orphan temp folders included.
+            if label == "scratch" or self.is_temp_workspace(str(p)):
+                continue
+            try:
+                root_paths.append(p.resolve())
+            except OSError:
+                continue
+        if not root_paths:
+            return {"ok": True, "files": [], "under": under or None}
+
+        skip_dirs = {
+            "node_modules",
+            "target",
+            "dist",
+            "__pycache__",
+            ".git",
+            "tmp",
+            "temp",
+            "tmpdir",
+            ".tmp",
+            "__tmp__",
+            "cache",
+            ".cache",
+        } | OS_DATA_DIRS
+        query = (q or "").strip().lower()
+        under_raw = (under or "").strip()
+
+        def _is_temp_name(name: str) -> bool:
+            lower = name.lower()
+            if lower.endswith(("~", ".tmp", ".temp", ".swp", ".swo", ".bak", ".part")):
+                return True
+            if lower.startswith(("~", ".~")):
+                return True
+            # Common agent scratch prefixes mid-turn.
+            if lower.startswith(("tmp_", "temp_", "_tmp", "_temp")):
+                return True
+            return False
+
+        def _under_root(path: Path) -> Optional[Path]:
+            for root in root_paths:
+                try:
+                    path.relative_to(root)
+                    return root
+                except ValueError:
+                    continue
+            return None
+
+        listing_dirs: list[tuple[Path, Path]] = []  # (dir, root)
+        if under_raw:
+            try:
+                target = Path(under_raw).expanduser().resolve()
+            except OSError:
+                return {"ok": False, "error": "path escapes workspace", "files": []}
+            root = _under_root(target)
+            if root is None or not target.is_dir():
+                return {"ok": False, "error": "path escapes workspace", "files": []}
+            listing_dirs.append((target, root))
+        else:
+            for root in root_paths:
+                listing_dirs.append((root, root))
+
+        rows: list[dict[str, Any]] = []
+
+        def _push(path: Path, root: Path) -> None:
+            if _is_temp_name(path.name):
+                return
+            try:
+                st = path.stat()
+            except OSError:
+                return
+            is_dir = path.is_dir()
+            try:
+                rel = str(path.relative_to(root))
+            except ValueError:
+                rel = path.name
+            rows.append(
+                {
+                    "name": path.name,
+                    "path": rel,
+                    "abs_path": str(path),
+                    "dir": is_dir,
+                    "root": str(root),
+                    "modified_at": st.st_mtime,
+                }
+            )
+
+        if query:
+            # Name search across workspace roots (shallow): prefer matches near the top.
+            max_depth = 4
+            for root in root_paths:
+                for dirpath, dirs, files in os.walk(root):
+                    rel_dir = Path(dirpath).relative_to(root)
+                    depth = len(rel_dir.parts) if str(rel_dir) != "." else 0
+                    if depth >= max_depth:
+                        dirs[:] = []
+                        continue
+                    dirs[:] = [
+                        d
+                        for d in dirs
+                        if not d.startswith(".")
+                        and d not in skip_dirs
+                        and not _is_temp_name(d)
+                    ]
+                    base = Path(dirpath)
+                    for name in dirs:
+                        if query in name.lower():
+                            _push(base / name, root)
+                    for name in files:
+                        if name.startswith(".") or _is_temp_name(name):
+                            continue
+                        if query in name.lower():
+                            _push(base / name, root)
+                    if len(rows) >= 80:
+                        break
+                if len(rows) >= 80:
+                    break
+        else:
+            for directory, root in listing_dirs:
+                try:
+                    children = list(directory.iterdir())
+                except OSError:
+                    continue
+                for child in children:
+                    if child.name.startswith(".") or child.name in skip_dirs:
+                        continue
+                    if _is_temp_name(child.name):
+                        continue
+                    if any(part in OS_DATA_DIRS for part in child.parts):
+                        continue
+                    _push(child, root)
+
+        # Dirs first, then newest.
+        rows.sort(key=lambda a: (not a["dir"], -a["modified_at"], a["name"].lower()))
+        # De-dupe by abs_path (multi-root overlap).
+        seen: set[str] = set()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            key = row["abs_path"]
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(row)
+            if len(out) >= 40:
+                break
+        return {
+            "ok": True,
+            "files": out,
+            "under": under_raw or None,
+            "roots": [str(r) for r in root_paths],
+        }
+
     MAX_BINARY_PREVIEW = 25 * 1024 * 1024  # base64-over-JSON gets heavy past this
+
+    # Same suffixes the Artifacts panel lists — reused when allowing home-dir
+    # absolute deliverables (Desktop copies) through the preview/reveal gates.
+    _ARTIFACT_SUFFIXES = {
+        ".md",
+        ".markdown",
+        ".html",
+        ".htm",
+        ".txt",
+        ".json",
+        ".csv",
+        ".tsv",
+        ".py",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".css",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".pdf",
+        ".xlsx",
+        ".xls",
+        ".pptx",
+        ".ppt",
+        ".pptm",
+        ".docx",
+        ".doc",
+        ".docm",
+    }
 
     def _artifact_target(
         self, session_id: str, path: str, *, allow_dir: bool = False
@@ -4300,7 +4500,12 @@ class SessionManager:
         """Resolve an artifact path under one of the session's roots — workspace first,
         then the scratch dir, then user-granted extra roots. Universal scratch means a
         gated session's artifacts live BESIDE its workspace, so single-root resolution
-        would orphan every transcript chip pointing at scratch."""
+        would orphan every transcript chip pointing at scratch.
+
+        Absolute paths are resolved once and accepted when they sit under a candidate
+        root. Models often paste the abs path they just wrote (e.g. a Desktop copy);
+        those still open when the file exists under the user's home and looks like a
+        deliverable suffix — not an arbitrary FS browser."""
         record = self.session_store.load(session_id)
         workspace = record.workspace if record else self.default_workspace
         candidates: list[Path] = []
@@ -4318,18 +4523,82 @@ class SessionManager:
                     candidates.append(rp)
         if not candidates:
             return None, "no workspace"
+
+        raw = (path or "").strip()
+        if not raw:
+            return None, "path escapes workspace"
+
+        def _accept(target: Path) -> tuple[Optional[Path], Optional[str], bool]:
+            """Return (path, err, missing). missing=True means under a root but gone."""
+            if allow_dir and target.is_dir():
+                return target, None, False
+            if target.is_file():
+                return target, None, False
+            return None, None, True
+
+        # Absolute / ~ paths: resolve first, then require membership (root/abs join
+        # would discard the root on POSIX and look like an escape when mis-ordered).
+        expanded = Path(raw).expanduser()
+        if expanded.is_absolute() or raw.startswith("~"):
+            try:
+                target = expanded.resolve()
+            except OSError:
+                return None, "path escapes workspace"
+            found_missing = False
+            for root in candidates:
+                try:
+                    target.relative_to(root)
+                except ValueError:
+                    continue
+                hit, err, missing = _accept(target)
+                if hit is not None:
+                    return hit, None
+                if missing:
+                    found_missing = True
+            if found_missing:
+                return None, (
+                    "This isn't in the conversation's folder anymore — it may have been "
+                    "moved or deleted."
+                )
+            # Desktop / home deliverable the model wrote beside the session.
+            try:
+                home = Path.home().resolve()
+                target.relative_to(home)
+            except (ValueError, OSError):
+                return None, "path escapes workspace"
+            from ..tools.search import OS_DATA_DIRS
+
+            if any(part in OS_DATA_DIRS for part in target.parts):
+                return None, "path escapes workspace"
+            if allow_dir and target.is_dir():
+                return target, None
+            if (
+                target.is_file()
+                and target.suffix.lower() in self._ARTIFACT_SUFFIXES
+            ):
+                return target, None
+            if target.exists():
+                return None, (
+                    "This isn't in the conversation's folder anymore — it may have been "
+                    "moved or deleted."
+                )
+            return None, "path escapes workspace"
+
         found_missing = False
         for root in candidates:
-            target = (root / path).expanduser().resolve()
+            try:
+                target = (root / raw).expanduser().resolve()
+            except OSError:
+                continue
             try:
                 target.relative_to(root)
             except ValueError:
                 continue
-            if allow_dir and target.is_dir():
-                return target, None
-            if target.is_file():
-                return target, None
-            found_missing = True
+            hit, err, missing = _accept(target)
+            if hit is not None:
+                return hit, None
+            if missing:
+                found_missing = True
         if found_missing:
             return None, (
                 "This isn't in the conversation's folder anymore — it may have been "
@@ -4377,6 +4646,7 @@ class SessionManager:
                 ".jpeg": "image/jpeg",
                 ".webp": "image/webp",
                 ".gif": "image/gif",
+                ".svg": "image/svg+xml",
                 ".pdf": "application/pdf",
                 ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 ".xls": "application/vnd.ms-excel",
@@ -5129,7 +5399,8 @@ class SessionManager:
     def local_model_facts(self, name: str) -> dict[str, Any]:
         """The models a local provider has, with size, tool support, thinking, context
         and how each sits on this machine. Ollama lists what it pulled; llama.cpp and
-        vLLM report the model they serve."""
+        vLLM report the model they serve. Cloud OpenAI-compatible vendors (Qwen, …)
+        also answer here via GET /models so Settings can refresh the checklist."""
         from ..providers import local_server, ollama_facts
 
         if name == "ollama":
@@ -5142,58 +5413,290 @@ class SessionManager:
             return {"provider": name, "models": rows, "alive": self._local_server_alive(name)}
         if is_custom_provider(name, self.secrets):
             return self._custom_provider_models(name)
+        d = get_descriptor(name, self.secrets)
+        if d is not None and self._provider_supports_model_list(d):
+            return self._openai_compat_provider_models(name, d)
         return {"provider": name, "models": [], "error": "no local model list for this provider"}
 
-    def _custom_provider_models(self, name: str) -> dict[str, Any]:
-        """The ids a user-added OpenAI-compatible provider lists at GET /models, as rows the
-        settings page can tick ("Fetch from server"). A server without /models is not a
-        broken provider — Chat Completions does not require the listing — so that case
-        comes back as a note, and the user types the ids instead."""
+    def _provider_supports_model_list(self, d: Any) -> bool:
+        """Providers whose credentials unlock a GET …/models (or close equivalent)."""
+        if getattr(d, "auth", None) == "oauth":
+            return False
+        if d.name in ("bedrock", "vertex", "ark", "ark-agent-plan-cn"):
+            # No documented OpenAI-style model catalog for these probes.
+            return False
+        return True
+
+    def _provider_cred_merge(
+        self, name: str, d: Any, fields: Optional[dict[str, Any]] = None
+    ) -> dict[str, str]:
+        """Merge form fields over the saved profile (and env key), same rules as verify."""
+        import os
+
+        fields = fields or {}
+        profile = self.secrets.get(f"provider:{name}") or {}
+        merged: dict[str, str] = {}
+        for f in d.fields:
+            val = fields.get(f.key) or profile.get(f.key) or ""
+            if isinstance(val, str):
+                val = val.strip()
+            if val:
+                merged[f.key] = val
+        if not merged.get("api_key") and d.env_key:
+            env = os.environ.get(d.env_key, "").strip()
+            if env:
+                merged["api_key"] = env
+        return merged
+
+    def _openai_compat_list_url(
+        self, name: str, d: Any, merged: dict[str, str]
+    ) -> tuple[str, dict[str, str]]:
+        """URL + headers for a model catalog request."""
+        key = merged.get("api_key", "")
+        if name == "anthropic":
+            return (
+                "https://api.anthropic.com/v1/models",
+                {"x-api-key": key, "anthropic-version": "2023-06-01"},
+            )
+        if name == "gemini":
+            return (
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                {},
+            )
+        if name == "azure":
+            from ..providers.registry import normalize_azure_endpoint
+
+            endpoint = normalize_azure_endpoint(merged.get("endpoint") or merged.get("base_url"))
+            if not endpoint:
+                raise ValueError("Enter the Azure OpenAI endpoint to list models.")
+            return endpoint + "/models", {"Authorization": f"Bearer {key}"}
+        default_base = next(
+            (f.default for f in d.fields if f.key == "base_url" and f.default), ""
+        )
+        base = (
+            (merged.get("base_url") or "").strip().rstrip("/")
+            or str(default_base or "").rstrip("/")
+        )
+        if not base:
+            if name == "openai":
+                base = "https://api.openai.com/v1"
+            else:
+                raise ValueError("No endpoint saved for this provider.")
+        return base + "/models", {"Authorization": f"Bearer {key}"} if key else {}
+
+    def _openai_compat_provider_models(self, name: str, d: Any) -> dict[str, Any]:
+        """Live GET /models for a built-in OpenAI-compatible (or close) cloud vendor."""
         import httpx
 
-        profile = self.secrets.get(f"provider:{name}") or {}
-        base = str(profile.get("base_url") or "").strip().rstrip("/")
-        key = str(profile.get("api_key") or "").strip()
-        if not base:
-            return {"provider": name, "models": [], "error": "No endpoint saved for this provider."}
+        merged = self._provider_cred_merge(name, d)
+        has_key_field = any(f.key == "api_key" for f in d.fields)
+        if d.needs_key and has_key_field and not merged.get("api_key"):
+            return {"provider": name, "models": [], "error": "Enter an API key to refresh the list."}
         try:
-            resp = httpx.get(
-                base + "/models",
-                headers={"Authorization": f"Bearer {key}"} if key else {},
-                timeout=8.0,
-            )
-        except Exception as exc:  # noqa: BLE001 - a listing never raises into the route
+            url, headers = self._openai_compat_list_url(name, d, merged)
+        except ValueError as exc:
+            return {"provider": name, "models": [], "error": str(exc)}
+        if name == "gemini" and merged.get("api_key"):
+            # Gemini takes the key as a query param, not a bearer header.
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}key={merged['api_key']}"
+        try:
+            resp = httpx.get(url, headers=headers, timeout=8.0)
+        except Exception as exc:  # noqa: BLE001
             return {
                 "provider": name,
                 "models": [],
                 "alive": False,
-                "error": f"Could not reach {base}: {exc.__class__.__name__}.",
+                "error": f"Could not reach catalog: {exc.__class__.__name__}.",
             }
         if resp.status_code in (404, 405):
             return {
                 "provider": name,
                 "models": [],
                 "alive": True,
-                "error": "This server does not list its models (no /models). Type the model ids by hand.",
+                "error": "This provider does not list its models. Type the model ids by hand.",
             }
+        if resp.status_code in (401, 403):
+            return {"provider": name, "models": [], "alive": True, "error": "Invalid API key."}
         if resp.status_code >= 300:
-            return {"provider": name, "models": [], "alive": True, "error": f"HTTP {resp.status_code} from {base}/models."}
+            return {
+                "provider": name,
+                "models": [],
+                "alive": True,
+                "error": f"HTTP {resp.status_code} listing models.",
+            }
         try:
             data = resp.json()
         except ValueError:
-            return {"provider": name, "models": [], "alive": True, "error": f"{base}/models did not answer with JSON."}
+            return {"provider": name, "models": [], "alive": True, "error": "Model list was not JSON."}
         items = data.get("data") if isinstance(data, dict) else data
-        ids = [str(it["id"]) for it in items if isinstance(it, dict) and it.get("id")] if isinstance(items, list) else []
+        if name == "gemini" and isinstance(data, dict) and "models" in data:
+            items = data["models"]
+        ids: list[str] = []
+        if isinstance(items, list):
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                mid = it.get("id") or it.get("name")
+                if not mid:
+                    continue
+                mid = str(mid)
+                if name == "gemini" and mid.startswith("models/"):
+                    mid = mid[len("models/") :]
+                ids.append(mid)
+        prefix = "" if name == "openai" else f"{name}:"
         rows = [
             {
-                "model": f"{name}:{mid}", "name": mid, "size_bytes": None, "tools": None,
-                "thinking": None, "vision": None, "remote": True, "parameter_size": None,
-                "quantization": None, "context_max": None, "context": None,
-                "context_from": "server", "fit": "cloud", "recommendation": None,
+                "model": f"{prefix}{mid}",
+                "name": mid,
+                "size_bytes": None,
+                "tools": None,
+                "thinking": None,
+                "vision": None,
+                "remote": True,
+                "parameter_size": None,
+                "quantization": None,
+                "context_max": None,
+                "context": None,
+                "context_from": "server",
+                "fit": "cloud",
+                "recommendation": None,
             }
             for mid in ids
         ]
         return {"provider": name, "models": rows, "alive": True}
+
+    def _custom_provider_models(self, name: str) -> dict[str, Any]:
+        """The ids a user-added OpenAI-compatible provider lists at GET /models, as rows the
+        settings page can tick ("Fetch from server"). A server without /models is not a
+        broken provider — Chat Completions does not require the listing — so that case
+        comes back as a note, and the user types the ids instead."""
+        d = get_descriptor(name, self.secrets)
+        if d is None:
+            return {"provider": name, "models": [], "error": "Unknown provider."}
+        return self._openai_compat_provider_models(name, d)
+
+    def probe_provider_model(
+        self, name: str, model: str, fields: Optional[dict[str, Any]] = None
+    ) -> dict[str, Any]:
+        """One-token live call against a specific model id. Does not persist anything."""
+        import httpx
+
+        d = get_descriptor(name, self.secrets)
+        if d is None:
+            return {"ok": False, "error": f"unknown provider: {name}"}
+        if d.auth == "oauth":
+            return {"ok": False, "error": f"{d.title} verifies via its sign-in, not a model probe."}
+        if name in ("bedrock", "vertex"):
+            return {"ok": False, "error": "Per-model probe is not available for this provider yet."}
+        merged = self._provider_cred_merge(name, d, fields)
+        has_key_field = any(f.key == "api_key" for f in d.fields)
+        if d.needs_key and has_key_field and not merged.get("api_key"):
+            return {"ok": False, "error": "Enter an API key to test."}
+        raw = (model or "").strip()
+        if not raw:
+            return {"ok": False, "error": "No model id."}
+        # Settings stores `qwen:qwen3-max`; the vendor API wants the bare id.
+        bare = raw.split(":", 1)[1] if raw.startswith(f"{name}:") else raw
+        key = merged.get("api_key", "")
+        timeout = 15.0
+        try:
+            if name == "anthropic":
+                resp = httpx.post(
+                    "https://api.anthropic.com/v1/messages",
+                    headers={
+                        "x-api-key": key,
+                        "anthropic-version": "2023-06-01",
+                        "content-type": "application/json",
+                    },
+                    json={
+                        "model": bare,
+                        "max_tokens": 1,
+                        "messages": [{"role": "user", "content": "ping"}],
+                    },
+                    timeout=timeout,
+                )
+            elif name in ("ark", "ark-agent-plan-cn"):
+                default_base = next(
+                    (f.default for f in d.fields if f.key == "base_url" and f.default), ""
+                )
+                base = (
+                    (merged.get("base_url") or "").strip().rstrip("/")
+                    or str(default_base or "").rstrip("/")
+                )
+                resp = httpx.post(
+                    base + "/responses",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={
+                        "model": bare,
+                        "input": "ping",
+                        "max_output_tokens": 1,
+                        "store": False,
+                    },
+                    timeout=timeout,
+                )
+            elif name == "azure":
+                from ..providers.registry import normalize_azure_endpoint
+
+                endpoint = normalize_azure_endpoint(
+                    merged.get("endpoint") or merged.get("base_url")
+                )
+                if not endpoint:
+                    return {"ok": False, "error": "Enter the Azure OpenAI endpoint to test."}
+                resp = httpx.post(
+                    endpoint + "/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={
+                        "model": bare,
+                        "messages": [{"role": "user", "content": "ping"}],
+                        "max_tokens": 1,
+                    },
+                    timeout=timeout,
+                )
+            elif name == "gemini":
+                return {"ok": False, "error": "Per-model probe is not available for Gemini yet."}
+            else:
+                default_base = next(
+                    (f.default for f in d.fields if f.key == "base_url" and f.default), ""
+                )
+                base = (
+                    (merged.get("base_url") or "").strip().rstrip("/")
+                    or str(default_base or "").rstrip("/")
+                    or "https://api.openai.com/v1"
+                )
+                resp = httpx.post(
+                    base + "/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={
+                        "model": bare,
+                        "messages": [{"role": "user", "content": "ping"}],
+                        "max_tokens": 1,
+                    },
+                    timeout=timeout,
+                )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"Couldn't reach {d.title} ({exc.__class__.__name__})."}
+
+        if resp.status_code < 300:
+            return {"ok": True, "model": raw}
+        detail = ""
+        try:
+            body = resp.json()
+            err = body.get("error") if isinstance(body, dict) else None
+            if isinstance(err, dict):
+                detail = str(err.get("message") or err.get("code") or "")
+            elif isinstance(err, str):
+                detail = err
+        except ValueError:
+            detail = (resp.text or "")[:180]
+        if resp.status_code in (401, 403):
+            return {"ok": False, "error": detail or "Invalid API key."}
+        if resp.status_code == 404:
+            return {"ok": False, "error": detail or "Model not found or not available."}
+        return {
+            "ok": False,
+            "error": detail or f"{d.title} returned HTTP {resp.status_code}.",
+        }
 
     def _local_server_alive(self, name: str) -> bool:
         """Best-effort liveness of an OpenAI-compatible local server (local_server.LOCAL_SERVERS), cached 30 s like Ollama's."""
@@ -5509,6 +6012,8 @@ class SessionManager:
         # (it's hidden behind the "No model" state until a provider is connected anyway).
         # Ollama is keyless, so "configured" is meaningless there — its models show only
         # while a local Ollama answers (cached liveness probe).
+        from ..imagegen.detect import is_image_gen_model
+
         selectable = [m for m in self._curated_models() if self.model_selectable(m)]
         # Pulled Ollama models are offered live while Ollama answers — no need to add each one.
         if self._ollama_alive():
@@ -5516,7 +6021,10 @@ class SessionManager:
         for local in LOCAL_SERVERS:
             if self.secrets.get(f"provider:{local}") and self._local_server_alive(local):
                 selectable = list(dict.fromkeys([*selectable, *self._local_server_models(local)]))
-        if self.model not in selectable:
+        # Image-gen ids stay curated for generate_image but are not chat/composer models.
+        image_models = [m for m in selectable if is_image_gen_model(m)]
+        selectable = [m for m in selectable if not is_image_gen_model(m)]
+        if self.model not in selectable and not is_image_gen_model(self.model):
             selectable.insert(0, self.model)
         from ..providers.matrix import model_context_windows, model_labels
 
@@ -5524,6 +6032,8 @@ class SessionManager:
             "provider": "openai",
             "model": self.model,
             "models": selectable,
+            "image_models": image_models,
+            "image_model": self.resolve_image_model(),
             # Visible governance (spec §Audit export): what this machine exports,
             # where, and how far along — shown in its settings, never hidden.
             "audit_export": self.audit_export_status(),
@@ -5566,6 +6076,8 @@ class SessionManager:
             **self.pdf_settings(),
             **self.compaction_settings_payload(),
             "max_iterations": self.max_iterations(),
+            # Quiet-turn stall watchdog (GUI): warn → ask card → optional auto-stop.
+            "stall_watchdog": self.stall_watchdog(),
             # Per-model settings the user saved (model_config.py), keyed by model id.
             "model_config": _model_config.load(),
         }
@@ -5631,6 +6143,69 @@ class SessionManager:
         self._prefs["context_bar"] = bool(shown)
         self._save_prefs()
         return {"ok": True, "context_bar": self.context_bar()}
+
+    # -- Stall watchdog (quiet-turn warn → ask → optional auto-stop) --------------------
+    # Defaults are deliberately looser than the original hard-coded 45s/120s interrupt so
+    # slow MCP / long tool silence does not kill the turn without asking.
+    _STALL_WATCHDOG_DEFAULTS: dict[str, Any] = {
+        "enabled": True,
+        "warn_sec": 90,
+        "ask_sec": 300,
+        "auto_stop": False,
+        "auto_stop_sec": 900,
+    }
+    _STALL_SEC_MIN = 15
+    _STALL_SEC_MAX = 3600
+
+    def _clamp_stall_sec(self, value: Any, fallback: int) -> int:
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            return fallback
+        return max(self._STALL_SEC_MIN, min(n, self._STALL_SEC_MAX))
+
+    def stall_watchdog(self) -> dict[str, Any]:
+        raw = self._prefs.get("stall_watchdog")
+        d = dict(self._STALL_WATCHDOG_DEFAULTS)
+        if not isinstance(raw, dict):
+            return d
+        warn = self._clamp_stall_sec(raw.get("warn_sec"), d["warn_sec"])
+        ask = self._clamp_stall_sec(raw.get("ask_sec"), d["ask_sec"])
+        stop = self._clamp_stall_sec(raw.get("auto_stop_sec"), d["auto_stop_sec"])
+        if ask < warn:
+            ask = warn
+        if stop < ask:
+            stop = ask
+        return {
+            "enabled": bool(raw.get("enabled", True)),
+            "warn_sec": warn,
+            "ask_sec": ask,
+            "auto_stop": bool(raw.get("auto_stop", False)),
+            "auto_stop_sec": stop,
+        }
+
+    def set_stall_watchdog(self, patch: Any) -> dict[str, Any]:
+        cur = self.stall_watchdog()
+        if isinstance(patch, dict):
+            if "enabled" in patch:
+                cur["enabled"] = bool(patch["enabled"])
+            if "warn_sec" in patch:
+                cur["warn_sec"] = self._clamp_stall_sec(patch["warn_sec"], cur["warn_sec"])
+            if "ask_sec" in patch:
+                cur["ask_sec"] = self._clamp_stall_sec(patch["ask_sec"], cur["ask_sec"])
+            if "auto_stop" in patch:
+                cur["auto_stop"] = bool(patch["auto_stop"])
+            if "auto_stop_sec" in patch:
+                cur["auto_stop_sec"] = self._clamp_stall_sec(
+                    patch["auto_stop_sec"], cur["auto_stop_sec"]
+                )
+        if cur["ask_sec"] < cur["warn_sec"]:
+            cur["ask_sec"] = cur["warn_sec"]
+        if cur["auto_stop_sec"] < cur["ask_sec"]:
+            cur["auto_stop_sec"] = cur["ask_sec"]
+        self._prefs["stall_watchdog"] = cur
+        self._save_prefs()
+        return {"ok": True, "stall_watchdog": self.stall_watchdog()}
 
     # -- Hide live reasoning while running (#611) ---------------------------------------
     # The GUI streams the model's reasoning live during a turn; at full write speed it's a
@@ -5940,13 +6515,52 @@ class SessionManager:
 
     def set_default_model(self, model: str) -> dict[str, Any]:
         """Set + persist the default model for new sessions (the UI pre-selects it)."""
+        from ..imagegen.detect import is_image_gen_model
+
         model = (model or "").strip()
         if not model:
             return {"ok": False, "error": "empty model"}
+        if is_image_gen_model(model):
+            return {
+                "ok": False,
+                "error": "Image models are for generate_image, not the chat default. Pick a text model.",
+            }
         self.model = model
         self._prefs["default_model"] = model
         self._save_prefs()
         _model_config.set(model, {"default": True})
+        return {"ok": True, **self.get_settings()}
+
+    def resolve_image_model(self) -> Optional[str]:
+        """Full id of the text-to-image model `generate_image` should call, or None."""
+        from ..imagegen.detect import is_image_gen_model
+
+        preferred = str(self._prefs.get("image_model") or "").strip()
+        candidates: list[str] = []
+        if preferred:
+            candidates.append(preferred)
+        for m in self._curated_models():
+            if is_image_gen_model(m) and m not in candidates:
+                candidates.append(m)
+        for m in candidates:
+            if self.model_selectable(m):
+                return m
+        return None
+
+    def set_image_model(self, model: str) -> dict[str, Any]:
+        """Pin which curated image model `generate_image` uses (empty clears the pin)."""
+        from ..imagegen.detect import is_image_gen_model
+
+        model = (model or "").strip()
+        if not model:
+            self._prefs.pop("image_model", None)
+            self._save_prefs()
+            return {"ok": True, **self.get_settings()}
+        if not is_image_gen_model(model):
+            return {"ok": False, "error": "Not an image-generation model id."}
+        self.add_model(model)
+        self._prefs["image_model"] = model
+        self._save_prefs()
         return {"ok": True, **self.get_settings()}
 
     # -- per-model settings (model_config.py) ---------------------------------------
@@ -8235,6 +8849,7 @@ class SessionManager:
             skill_filter=lambda sid=session_id, w=task.workspace, a=task.agent: (
                 self.effective_skill_names(sid, w, agent=a)
             ),
+            image_model_resolver=self.resolve_image_model,
             extra_skill_dirs=(
                 [d] if (d := self.persona_skill_scope(task.agent)[0]) is not None else None
             ),
@@ -10053,6 +10668,66 @@ class SessionManager:
         record = self.session_store.load(session_id)
         return record.messages if record else []
 
+    def rewind_before(
+        self,
+        session_id: str,
+        *,
+        mid: Optional[str] = None,
+        user_n: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Truncate conversation history to before a user message (WorkBuddy rollback).
+
+        Prefer `mid` when the client has it; otherwise `user_n` is the 1-based count of
+        role=user messages in the engine thread. Returns the kept messages for the GUI.
+        """
+        engine = self._engines.get(session_id)
+        if engine is not None:
+            messages = list(engine.messages)
+        else:
+            record = self.session_store.load(session_id)
+            if record is None:
+                return {"ok": False, "error": "session not found"}
+            messages = list(record.messages or [])
+
+        cut: Optional[int] = None
+        if mid:
+            for i, m in enumerate(messages):
+                if m.get("role") == "user" and m.get("mid") == mid:
+                    cut = i
+                    break
+            if cut is None:
+                return {"ok": False, "error": "message not found"}
+        elif isinstance(user_n, int) and user_n >= 1:
+            seen = 0
+            for i, m in enumerate(messages):
+                if m.get("role") == "user":
+                    seen += 1
+                    if seen == user_n:
+                        cut = i
+                        break
+            if cut is None:
+                return {"ok": False, "error": "user message index out of range"}
+        else:
+            return {"ok": False, "error": "need mid or user_n"}
+
+        kept = messages[:cut]
+        if engine is not None:
+            engine.messages[:] = kept
+            # Clear any mid-turn buffers so a follow-up send starts clean.
+            for attr in ("_pending_tool_calls", "_call_index"):
+                bag = getattr(engine, attr, None)
+                if isinstance(bag, dict):
+                    bag.clear()
+            self.save(session_id, engine, touch=True)
+        else:
+            record = self.session_store.load(session_id)
+            if record is None:
+                return {"ok": False, "error": "session not found"}
+            record.messages = kept
+            self.session_store.save(record, touch=True)
+
+        return {"ok": True, "messages": kept, "cut_index": cut}
+
     def rename_session(self, session_id: str, title: str) -> dict[str, Any]:
         if session_id.startswith("__"):
             return {"ok": False, "error": "internal sessions cannot be renamed"}
@@ -10723,7 +11398,7 @@ def _artifact_kind(path: Path) -> str:
         return "markdown"
     if suffix in {".html", ".htm"}:
         return "html"
-    if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+    if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}:
         return "image"
     if suffix == ".pdf":
         return "pdf"

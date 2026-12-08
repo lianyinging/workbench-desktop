@@ -1032,6 +1032,13 @@ def create_app(manager: SessionManager) -> FastAPI:
     def session_artifacts(session_id: str) -> dict[str, Any]:
         return {"artifacts": manager.list_artifacts(session_id)}
 
+    @app.get("/v1/sessions/{session_id}/files/suggest")
+    def session_files_suggest(
+        session_id: str, q: str = "", under: str = ""
+    ) -> dict[str, Any]:
+        """Composer `@` picker — files/dirs under the session roots."""
+        return manager.suggest_files(session_id, q=q or "", under=under or "")
+
     @app.get("/v1/sessions/{session_id}/artifacts/read")
     def session_artifact_read(session_id: str, path: str) -> dict[str, Any]:
         return manager.read_artifact(session_id, path)
@@ -2582,6 +2589,16 @@ def create_app(manager: SessionManager) -> FastAPI:
     def providers_local_models(name: str) -> dict[str, Any]:
         return manager.local_model_facts(name)
 
+    @app.post("/v1/providers/{name}/models/probe")
+    async def providers_probe_model(name: str, body: dict) -> dict[str, Any]:
+        # One-token live check for a specific model id (Settings ▸ Models row test).
+        return await asyncio.to_thread(
+            manager.probe_provider_model,
+            name,
+            (body or {}).get("model") or "",
+            (body or {}).get("fields"),
+        )
+
     @app.get("/v1/system")
     def system_get() -> dict[str, Any]:
         return manager.system_facts()
@@ -2679,6 +2696,11 @@ def create_app(manager: SessionManager) -> FastAPI:
     def settings_set_default_model(body: dict) -> dict[str, Any]:
         return manager.set_default_model((body or {}).get("model", ""))
 
+    @app.post("/v1/settings/image-model")
+    def settings_set_image_model(body: dict) -> dict[str, Any]:
+        # Pin (or clear) the text-to-image model used by the generate_image tool.
+        return manager.set_image_model((body or {}).get("model", ""))
+
     @app.post("/v1/settings/models/add")
     def settings_models_add(body: dict) -> dict[str, Any]:
         return manager.add_model((body or {}).get("model", ""))
@@ -2742,6 +2764,11 @@ def create_app(manager: SessionManager) -> FastAPI:
     def settings_set_context_bar(body: dict) -> dict[str, Any]:
         # Composer: show the context-window fill bar, or just the popover (owner ask).
         return manager.set_context_bar((body or {}).get("context_bar", True))
+
+    @app.post("/v1/settings/stall-watchdog")
+    def settings_set_stall_watchdog(body: dict) -> dict[str, Any]:
+        # Quiet-turn stall watchdog: warn → ask card → optional auto-stop (GUI prefs).
+        return manager.set_stall_watchdog(body or {})
 
     @app.post("/v1/settings/hide-reasoning")
     def settings_set_hide_reasoning(body: dict) -> dict[str, Any]:
@@ -3590,6 +3617,39 @@ def create_app(manager: SessionManager) -> FastAPI:
                         engine.approve_action_once(name, arguments or {})
                 elif kind == "interrupt":
                     manager.stop_session(session_id)
+                elif kind == "rewind_before":
+                    # WorkBuddy user-footnote: truncate dialogue (+ in-engine state) to
+                    # before this user message. Prefer mid; fall back to 1-based user_n.
+                    mid = message.get("mid")
+                    user_n = message.get("user_n")
+                    if mid is not None and not isinstance(mid, str):
+                        await reject_input("Invalid rewind_before: mid must be a string.")
+                        continue
+                    if user_n is not None and not (
+                        isinstance(user_n, int) and not isinstance(user_n, bool) and user_n >= 1
+                    ):
+                        await reject_input("Invalid rewind_before: user_n must be a positive int.")
+                        continue
+                    if not mid and user_n is None:
+                        await reject_input("Invalid rewind_before: need mid or user_n.")
+                        continue
+                    # Stop an in-flight turn first so we don't race the engine loop.
+                    manager.stop_session(session_id)
+                    result = manager.rewind_before(
+                        session_id, mid=mid or None, user_n=user_n
+                    )
+                    if not result.get("ok"):
+                        await reject_input(result.get("error") or "Rewind failed.")
+                        continue
+                    await websocket.send_json(
+                        {
+                            "type": "rewound",
+                            "data": {
+                                "messages": result.get("messages") or [],
+                                "cut_index": result.get("cut_index"),
+                            },
+                        }
+                    )
                 elif kind == "retry":
                     # Re-run after a provider error (engine guards on the error-notice
                     # tail, so a stray frame is a no-op that still ends with turn_done).
@@ -3698,7 +3758,9 @@ def create_app(manager: SessionManager) -> FastAPI:
                             attachment_kind = attachment.get("kind")
                             name = attachment.get("name")
                             mime = attachment.get("mime")
-                            if attachment_kind not in {"image", "pdf", "text"}:
+                            # `file` = path-only @ mention (composer chips); engine
+                            # build_user_content already accepts it.
+                            if attachment_kind not in {"image", "pdf", "text", "file"}:
                                 reject = "Invalid attachment kind."
                             elif name is not None and (
                                 not isinstance(name, str) or len(name) > 1024
@@ -3727,6 +3789,14 @@ def create_app(manager: SessionManager) -> FastAPI:
                                     or len(data) > MAX_PDF_CHARS
                                 ):
                                     reject = "Invalid or oversized PDF attachment."
+                            elif attachment_kind == "file":
+                                path = attachment.get("path")
+                                if (
+                                    not isinstance(path, str)
+                                    or not path.strip()
+                                    or len(path) > 4096
+                                ):
+                                    reject = "Invalid file attachment path."
                             else:
                                 body = attachment.get("text")
                                 if (

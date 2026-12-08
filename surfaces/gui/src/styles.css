@@ -143,14 +143,15 @@
   /* Type scale (OPE-126): six sizes, nothing else ships. The hiw-* Slack miniature is
      illustration artwork, exempt; glyph-only sizes (✕, marks) aren't text. */
   /* UX-048 (2026-09-03): the whole scale moved one notch up; labels are sentence case,
-     weight 500, no tracking. Tailwind exposes these as text-title/heading/body/ui/meta/label. */
+     weight 500, no tracking. Tailwind exposes these as text-title/heading/body/ui/meta/label.
+     2026-12-03: default nudged one more notch for sidebar nav + transcript readability. */
   --fs-title: 20px;    /* 600 — page titles */
-  --fs-heading: 16px;  /* 600 — section headings, letter-spacing -0.01em */
-  --fs-body: 14px;     /* 400 — transcript/reading (owner-picked default 2026-09-03) */
-  --fs-ui: 13px;       /* 400 — UI default: nav, rows, controls */
-  --fs-meta: 12px;     /* 400 — secondary text: captions, descriptions, chips */
-  --fs-mono: 12px;     /* 400 mono — machine content */
-  --fs-label: 11px;    /* 500 — section labels, sentence case */
+  --fs-heading: 17px;  /* 600 — section headings, letter-spacing -0.01em */
+  --fs-body: 15px;     /* 400 — transcript/reading */
+  --fs-ui: 14px;       /* 400 — UI default: nav, rows, controls */
+  --fs-meta: 13px;     /* 400 — secondary text: captions, descriptions, chips */
+  --fs-mono: 13px;     /* 400 mono — machine content */
+  --fs-label: 12px;    /* 500 — section labels, sentence case */
   --lh-body: 1.6;
   --lh-ui: 1.45;
   /* The right rail's width while reading an artifact (wider than the 332px inspector).
@@ -161,12 +162,12 @@
   --artifact-rail-w: min(62vw, 960px);
 }
 /* Text size (Settings ▸ General, per device — src/textSize.ts): one notch either side of the
-   default. The owner reviewed 14/15/17 in the app (2026-09-03): 14 best, 15 fine, 17 ugly. */
+   default. */
 :root[data-text-size="small"] {
-  --fs-heading: 15px; --fs-body: 13px; --fs-ui: 12px; --fs-meta: 11px; --fs-mono: 11px; --fs-label: 11px;
+  --fs-heading: 16px; --fs-body: 14px; --fs-ui: 13px; --fs-meta: 12px; --fs-mono: 12px; --fs-label: 11px;
 }
 :root[data-text-size="large"] {
-  --fs-heading: 17px; --fs-body: 15px; --fs-ui: 14px; --fs-meta: 13px; --fs-mono: 13px; --fs-label: 12px;
+  --fs-heading: 18px; --fs-body: 16px; --fs-ui: 15px; --fs-meta: 14px; --fs-mono: 14px; --fs-label: 13px;
 }
 
 /* Dark palette. `data-theme` is set on <html> by an inline script in index.html (pre-paint)
@@ -237,20 +238,32 @@ html[data-theme="dark"] {
 }
 
 * { box-sizing: border-box; }
-html, body, #root { height: 100%; margin: 0; }
+/* Lock the document shell: trackpad rubber-band on html/body was shifting the whole UI
+   (incl. left/right micro-drift from 1px overflow). Scroll stays inside panes only. */
+html, body, #root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 body {
   font-family: var(--sans);
   color: var(--ink);
   background: var(--paper);
   -webkit-font-smoothing: antialiased;
+  position: fixed;
+  inset: 0;
 }
 
 .app {
   display: grid;
   grid-template-columns: 300px 1fr;
   grid-template-rows: minmax(0, 1fr); /* row fills viewport AND allows children to shrink */
-  height: 100vh;
+  height: 100%;
+  width: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   /* Same white as work panels — stops body --paper (#f3f4f6 ≈ 247) showing through the
      docked sidebar column (hover-peek already sat over white .main and looked correct). */
   background: var(--panel);
@@ -492,12 +505,8 @@ body {
 /* Boot splash strip only — session chrome uses JS start_dragging (.window-drag). */
 .app.tauri-overlay .titlebar-drag {
   -webkit-app-region: drag;
-  cursor: grab;
   user-select: none;
   -webkit-user-select: none;
-}
-.app.tauri-overlay .titlebar-drag:active {
-  cursor: grabbing;
 }
 .app.tauri-overlay .titlebar-brand {
   pointer-events: none;
@@ -510,14 +519,11 @@ body {
   -webkit-app-region: no-drag;
 }
 /* Unified JS window-drag chrome (topbar + sidebar brand + full-page strip). Labels never
-   take hits so WKWebView cannot show the text I-beam over the session title / wordmark. */
+   take hits so WKWebView cannot show the text I-beam over the session title / wordmark.
+   No grab/grabbing cursor — keep the normal arrow while the region stays draggable. */
 .app.tauri-overlay .window-drag {
-  cursor: grab !important;
   user-select: none;
   -webkit-user-select: none;
-}
-.app.tauri-overlay .window-drag:active {
-  cursor: grabbing !important;
 }
 .app.tauri-overlay .window-drag-label {
   pointer-events: none;
@@ -535,10 +541,6 @@ body {
   user-select: auto;
   -webkit-user-select: auto;
 }
-html[data-window-dragging],
-html[data-window-dragging] * {
-  cursor: grabbing !important;
-}
 /* Non-session surfaces (overlay only): drag strip over the content column. Fixed so it
    never participates in the 300px|1fr grid (a normal-flow sibling steals the 1fr track). */
 .app.tauri-overlay.surface-fullpage .surface-window-drag {
@@ -553,6 +555,11 @@ html[data-window-dragging] * {
   left: 0;
 }
 .app.tauri-overlay.surface-fullpage > main {
+  padding-top: 36px;
+}
+/* Settings / Inbox / Audit / Persona: always keep the titleband gutter (also in
+   fullscreen) — they have no sticky chrome of their own. */
+.app.tauri-overlay.surface-fullpage > main[data-testid="settings"] {
   padding-top: 36px;
 }
 /* Marketplace shells (coworker kit / industry apps) own the titlebar band — no extra
@@ -620,10 +627,278 @@ html[data-window-dragging] * {
 }
 .main-workspace { position: relative; display: flex; min-height: 0; flex: 1; overflow: hidden; }
 .main-chat { position: relative; display: flex; flex-direction: column; min-width: 0; flex: 1; padding-top: 48px; }
+
+/* Wide-layout conversation outline — 图二 dashes; hover enlarges that same stack
+   into the labeled float (图一). Float only while the pointer is on the outline. */
+.transcript-minimap {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 8;
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  /* Hit band around the dashes so hover is easy without keeping the float open. */
+  padding: 12px 10px 12px 18px;
+}
+.transcript-minimap-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  /* True dash pitch (preview text is out of flow when collapsed). */
+  gap: 3px;
+  overflow: hidden;
+  padding: 0;
+  border-radius: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  transform: scale(1);
+  transform-origin: right center;
+  transition:
+    padding .18s cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color .16s ease,
+    background-color .16s ease,
+    box-shadow .18s ease,
+    transform .2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.transcript-minimap.is-open .transcript-minimap-panel {
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border-color: var(--line);
+  background: var(--panel);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
+  /* Enlarge from the collapsed dash stack (图二 → 图一). */
+  transform: scale(1.06);
+}
+.transcript-minimap-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  width: auto;
+  max-width: 16px;
+  height: 3px; /* fits active dash (3px); inactive dash is 2px centered */
+  text-align: right;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  position: relative;
+  font-size: 0;
+  line-height: 0;
+  transition:
+    max-width .2s cubic-bezier(0.2, 0.8, 0.2, 1),
+    height .16s ease,
+    gap .18s ease,
+    color .12s ease;
+}
+/* Expand click/hover target without adding layout space between dashes. */
+.transcript-minimap-row::before {
+  content: "";
+  position: absolute;
+  inset: -3px -8px;
+}
+.transcript-minimap.is-open .transcript-minimap-row {
+  gap: 10px;
+  width: 100%;
+  max-width: min(280px, 42vw);
+  height: auto;
+  font-size: var(--fs-meta);
+  line-height: 1.35;
+}
+.transcript-minimap.is-open .transcript-minimap-row::before {
+  inset: -2px -4px;
+}
+.transcript-minimap-row:hover,
+.transcript-minimap-row.is-hover {
+  background: transparent;
+  color: var(--muted);
+}
+.transcript-minimap-row.is-active,
+.transcript-minimap-row.is-active.is-hover {
+  background: transparent;
+  color: var(--ink);
+}
+.transcript-minimap-preview {
+  /* Collapsed: leave the flow entirely — max-width:0 still kept font line-height
+     and made each row ~14px tall, so dash gaps looked huge. */
+  display: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 240px;
+  font-size: var(--fs-meta);
+  color: inherit;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.transcript-minimap.is-open .transcript-minimap-preview {
+  display: block;
+}
+.transcript-minimap-dash {
+  flex: none;
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+  background: rgb(var(--faint-rgb) / 0.35);
+}
+.transcript-minimap-row.is-hover .transcript-minimap-dash {
+  background: var(--muted);
+}
+.transcript-minimap-row.is-active .transcript-minimap-dash {
+  width: 14px;
+  height: 3px;
+  background: var(--ink);
+}
 .main.rail-open .main-chat { margin-right: 332px; }
 /* 40px top gutter: the transcript needs clear air under the edgeless glass topbar
-   (owner call 2026-08-21 — bubbles sat nearly against the title). */
-.main-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 40px 8% 24px; }
+   (owner call 2026-08-21 — bubbles sat nearly against the title).
+   Bottom pad is deliberately generous: the dock fade lives inside this band so the
+   last answer / turn-footer stays fully readable when scrolled to bottom. */
+.main-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 40px 8% 36px;
+  /* none: don't rubber-band the pane into the window (felt like the whole UI sliding). */
+  overscroll-behavior: none;
+}
+/* Height is set in JS on send; shrinks instantly as agent content fills the
+   reply zone (no height transition — that lagged behind streaming and left a
+   persistent blank slab). overflow-anchor:none so shrinking the spacer cannot
+   scroll-anchor the user bubble away from the top. */
+.transcript-pin-spacer {
+  width: 100%;
+  height: 0;
+  flex-shrink: 0;
+  pointer-events: none;
+  overflow-anchor: none;
+}
+
+/* Thin capsule scrollbar (session + shared panes) — trackless light-gray pill.
+   Specificity beats the Windows/Linux 10px chrome rules below. */
+.main-scroll,
+.hairline-scroll,
+html[data-platform="windows"] .main-scroll,
+html[data-platform="linux"] .main-scroll,
+html[data-platform="windows"] .hairline-scroll,
+html[data-platform="linux"] .hairline-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--faint-rgb) / 0.45) transparent;
+}
+.main-scroll::-webkit-scrollbar,
+.hairline-scroll::-webkit-scrollbar,
+html[data-platform="windows"] .main-scroll::-webkit-scrollbar,
+html[data-platform="linux"] .main-scroll::-webkit-scrollbar,
+html[data-platform="windows"] .hairline-scroll::-webkit-scrollbar,
+html[data-platform="linux"] .hairline-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.main-scroll::-webkit-scrollbar-track,
+.hairline-scroll::-webkit-scrollbar-track,
+html[data-platform="windows"] .main-scroll::-webkit-scrollbar-track,
+html[data-platform="linux"] .main-scroll::-webkit-scrollbar-track,
+html[data-platform="windows"] .hairline-scroll::-webkit-scrollbar-track,
+html[data-platform="linux"] .hairline-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.main-scroll::-webkit-scrollbar-thumb,
+.hairline-scroll::-webkit-scrollbar-thumb,
+html[data-platform="windows"] .main-scroll::-webkit-scrollbar-thumb,
+html[data-platform="linux"] .main-scroll::-webkit-scrollbar-thumb,
+html[data-platform="windows"] .hairline-scroll::-webkit-scrollbar-thumb,
+html[data-platform="linux"] .hairline-scroll::-webkit-scrollbar-thumb {
+  /* ~6px visible width; height follows content ratio (no vertical shorten). */
+  background: rgb(var(--faint-rgb) / 0.42);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.main-scroll::-webkit-scrollbar-thumb:hover,
+.hairline-scroll::-webkit-scrollbar-thumb:hover,
+html[data-platform="windows"] .main-scroll::-webkit-scrollbar-thumb:hover,
+html[data-platform="linux"] .main-scroll::-webkit-scrollbar-thumb:hover,
+html[data-platform="windows"] .hairline-scroll::-webkit-scrollbar-thumb:hover,
+html[data-platform="linux"] .hairline-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--faint-rgb) / 0.6);
+  background-clip: padding-box;
+}
+.main-scroll::-webkit-scrollbar-corner,
+.hairline-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Transcript → composer boundary: soft dissolve + floating cabin (no hard rule).
+   Fade is short and mostly sits in the scroll bottom padding — not over the footer. */
+.composer-dock {
+  position: relative;
+  z-index: 6;
+  flex: none;
+  background: transparent;
+  contain: layout style;
+}
+.composer-dock::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -28px;
+  height: 28px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    to bottom,
+    rgb(var(--panel-rgb) / 0),
+    rgb(var(--panel-rgb) / 0.4) 55%,
+    rgb(var(--panel-rgb) / 1)
+  );
+}
+.composer-jump-wrap {
+  position: relative;
+  z-index: 2;
+  height: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.composer-jump-btn {
+  pointer-events: none;
+  position: absolute;
+  bottom: 18px;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity .12s ease, transform .12s ease;
+}
+.composer-jump-btn.is-visible {
+  pointer-events: auto;
+  opacity: 1;
+  transform: none;
+}
+.composer-jump-btn:hover {
+  color: var(--ink);
+  background: var(--paper);
+  border-color: var(--line-strong);
+}
 
 /* idle hero */
 .hero { max-width: 720px; margin: 6vh auto 0; }
@@ -646,6 +921,8 @@ html[data-window-dragging] * {
 /* Conversation column — mock's `max-w-3xl mx-auto space-y-5` (the px-6/py-6 gutter is supplied by
    .main-scroll). The user bubble is restyled inline with Tailwind utilities on the element. */
 .transcript { max-width: 768px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+/* New user turn: extra air after the previous turn’s footer (on top of the 20px column gap). */
+.transcript > * + .turn-user { margin-top: 28px; }
 .bubble-assistant { font-size: var(--fs-body); line-height: 1.6; white-space: pre-wrap; }
 .bubble-assistant .who { font-size: var(--fs-label); font-weight: 500; color: var(--faint); margin-bottom: 4px; opacity: 0; transition: opacity .12s; }
 .bubble-assistant:hover .who, .bubble-assistant:focus-within .who { opacity: 1; }  /* UX-048: metadata on request */
@@ -755,6 +1032,47 @@ html[data-window-dragging] * {
 .notice-block .notice-title { font-weight: 600; color: var(--ink); }
 .notice-block p { margin: 0; }
 
+/* Stall watchdog ask card — shown before optional auto-stop on a quiet turn. */
+.stall-ask-card {
+  max-width: 36rem;
+  margin: 10px auto 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.06);
+}
+.stall-ask-title {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--ink);
+}
+.stall-ask-body,
+.stall-ask-hint {
+  margin: 8px 0 0;
+  font-size: var(--fs-ui);
+  color: var(--muted);
+  line-height: 1.45;
+}
+.stall-ask-hint { color: var(--faint); font-size: var(--fs-meta); }
+.stall-ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  align-items: center;
+}
+.stall-ask-actions .btn.linkish {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 7px 8px;
+}
+.stall-ask-actions .btn.linkish:hover {
+  color: var(--ink);
+  background: transparent;
+}
+
 /* approval */
 .approval {
   border: 1px solid var(--line-strong); background: var(--panel); border-radius: 14px;
@@ -861,15 +1179,408 @@ button.btn:hover { background: var(--paper); }
 button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.btn.danger { color: var(--accent); }
 
-/* composer — the wrap/card/head/bar layout is supplied by Tailwind utilities on the elements
-   (Composer.tsx); only the textarea reset + drag-ring remain in CSS. */
-.composer textarea {
-  width: 100%; border: none; outline: none; resize: none; font: inherit; font-size: var(--fs-ui); line-height: 1.45;
-  background: transparent; color: var(--ink); min-height: 24px; overflow: hidden;
+/* composer cabin — one rounded shell holding the writing surface + toolbar (ref restyle). */
+.composer.composer-cabin {
+  position: relative;
+  z-index: 2;
+  border: 1px solid rgb(var(--ink-rgb) / 0.08);
+  border-radius: 22px;
+  background: var(--panel);
+  /* One soft shadow — multi-layer shadows were repainting on every scroll frame. */
+  box-shadow: 0 6px 22px -10px rgba(0, 0, 0, 0.16);
+  transition: border-color .15s ease;
+  /* Chrome labels (mode / coworker / model) must not take native text selection —
+     drag/double-click was painting the whole cabin blue. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* `@` workspace file picker — floats above the cabin (WorkBuddy-style), not in-flow. */
+.composer-at-popup {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 45;
+  max-height: min(280px, 42vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 12px 36px -14px rgba(0, 0, 0, 0.28);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.composer-at-popup .composer-at-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  text-align: left;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+}
+.composer-at-popup .composer-at-row:hover,
+.composer-at-popup .composer-at-row.is-active {
+  background: var(--paper);
+}
+.composer-at-popup .composer-at-name {
+  flex: 0 1 auto;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-ui);
+}
+.composer-at-popup .composer-at-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: var(--fs-meta);
+  color: var(--faint);
+}
+.composer.composer-cabin.cabin-flush-top { border-top-left-radius: 0; border-top-right-radius: 0; }
+.composer.composer-cabin:focus-within {
+  border-color: var(--line-strong);
+}
+.composer textarea,
+.composer .composer-draft-input {
+  width: 100%; border: none; outline: none; resize: none; font: inherit; font-size: var(--fs-ui); line-height: 1.5;
+  background: transparent; color: var(--ink); min-height: 90px; overflow: hidden;
   /* Height (incl. the cap) is owned by the autogrow effect in Composer.tsx — a
      CSS max-height here fought it and re-created the OPE-106 clipping. */
+  user-select: text;
+  -webkit-user-select: text;
 }
-.composer textarea::placeholder { color: var(--placeholder); }
+.composer textarea::placeholder,
+.composer .composer-draft-input::placeholder { color: var(--placeholder); }
+/* Contenteditable placeholder: absolute overlay so the caret stays at
+   content start (inline ::before trapped the caret after the hint). */
+.composer-mention-editor {
+  position: relative;
+  white-space: pre-wrap;
+  word-break: break-word;
+  outline: none;
+}
+.composer-mention-editor[data-empty="1"]:before {
+  content: attr(data-placeholder);
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  color: var(--placeholder);
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow: hidden;
+}
+/* Inline `@file` chips — rounded rect (not capsule). Neutral paper + hairline. */
+.composer-mention-chip {
+  position: relative;
+  z-index: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: none;
+  /* Spacing comes from the real inter-chip space text node (not margin). */
+  margin: 0;
+  /* Comfortable rect: draft line-height is 1.5 — chip sits between glyph box and full line. */
+  padding: 3px 8px 3px 5px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  height: auto;
+  min-height: 1.4em;
+  box-sizing: border-box;
+  line-height: 1.15;
+  vertical-align: middle;
+  /* WorkBuddy: drag-select across chips paints the label blue; keep CE=false so text stays atomic. */
+  user-select: text;
+  -webkit-user-select: text;
+}
+html[data-theme="dark"] .composer-mention-chip {
+  background: rgb(255 255 255 / 0.06);
+  border-color: var(--line-strong);
+}
+.composer-mention-chip-lead {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 4px;
+}
+.composer-mention-chip-ico {
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  line-height: 1;
+}
+.composer-mention-chip-ico img {
+  width: 13px;
+  height: 13px;
+  display: block;
+  object-fit: contain;
+}
+.composer-mention-chip-x {
+  display: none;
+  place-items: center;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--ink);
+}
+.composer-mention-chip:hover .composer-mention-chip-ico { display: none; }
+.composer-mention-chip:hover .composer-mention-chip-x { display: grid; }
+.composer-mention-chip:hover .composer-mention-chip-lead {
+  background: rgb(var(--ink-rgb) / 0.08);
+}
+.composer-mention-chip-label {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+  min-width: 0;
+}
+/* Image chips in the draft: hover preview is portaled to body (fixed) so the
+   composer draft's overflow:hidden / plan dock cannot clip it. */
+.composer-chip-image-preview {
+  display: none;
+  position: fixed;
+  z-index: 90;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 10px 28px -14px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+.composer-chip-image-preview.is-visible {
+  display: block;
+}
+.composer-chip-image-preview img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 7px;
+  display: block;
+}
+/* Force-run `/skill` chip — same rounded-rect geometry; cobalt soft fill to read as “action”. */
+.composer-skill-chip {
+  position: relative;
+  z-index: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: none;
+  margin: 0;
+  padding: 3px 8px 3px 5px;
+  border-radius: 6px;
+  border: 1px solid rgb(var(--accent-rgb) / 0.22);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  height: auto;
+  min-height: 1.4em;
+  box-sizing: border-box;
+  line-height: 1.15;
+  vertical-align: middle;
+  user-select: text;
+  -webkit-user-select: text;
+}
+html[data-theme="dark"] .composer-skill-chip {
+  background: rgb(var(--accent-rgb) / 0.16);
+  border-color: rgb(var(--accent-rgb) / 0.35);
+}
+.composer-skill-chip .composer-mention-chip-lead {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  border-radius: 4px;
+  font-weight: 700;
+  font-size: 12px;
+}
+.composer-skill-chip:hover .composer-mention-chip-ico { display: none; }
+.composer-skill-chip:hover .composer-mention-chip-x { display: grid; }
+.composer-skill-chip:hover .composer-mention-chip-lead {
+  background: rgb(var(--ink-rgb) / 0.08);
+  color: var(--ink);
+}
+/* WorkBuddy draft: media pills + text wrap; `@` chips live inside the editor. */
+.composer-draft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px 8px;
+  cursor: text;
+}
+.composer-draft .composer-draft-input {
+  flex: 1 1 100%;
+  width: 100%;
+  padding: 0;
+}
+.composer-toolbar { min-height: 38px; gap: 2px; }
+
+/* Round tool targets (+ / mic): quiet at rest, soft fill on hover. */
+.composer-icon-btn {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, box-shadow .15s ease, opacity .15s ease;
+}
+.composer-icon-btn:hover {
+  color: var(--ink);
+  background: rgb(var(--ink-rgb) / 0.05);
+}
+.composer-icon-btn.is-active {
+  color: var(--ink);
+  background: rgb(var(--ink-rgb) / 0.07);
+}
+.composer-icon-btn.is-recording {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.composer-icon-btn.is-recording:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+  filter: brightness(0.98);
+}
+.composer-icon-btn.is-busy { opacity: 0.55; cursor: wait; }
+.composer-icon-btn.is-disabled { opacity: 0.38; }
+.composer-icon-btn .composer-tool-ico {
+  display: block;
+  stroke-width: 1.85;
+}
+
+/* Send circle — idle is a soft ink wash; ready pops accent with a light lift. */
+.composer-send {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, box-shadow .15s ease, transform .12s ease;
+}
+.composer-send.is-idle {
+  background: rgb(var(--ink-rgb) / 0.08);
+  color: rgb(var(--ink-rgb) / 0.32);
+}
+.composer-send.is-idle:hover {
+  background: rgb(var(--ink-rgb) / 0.12);
+  color: rgb(var(--ink-rgb) / 0.5);
+}
+.composer-send.is-ready {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 2px 8px rgb(var(--accent-rgb) / 0.28);
+}
+.composer-send.is-ready:hover {
+  filter: brightness(1.06);
+  box-shadow: 0 3px 10px rgb(var(--accent-rgb) / 0.34);
+}
+.composer-send.is-ready:active { transform: scale(0.96); }
+.composer-send.is-stop {
+  position: relative;
+  background: var(--danger);
+  color: #fff;
+  border: none;
+  box-shadow: 0 2px 8px rgb(var(--danger-rgb) / 0.28);
+}
+.composer-send.is-stop::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 999px;
+  border: 1.5px solid rgb(var(--danger-rgb) / 0.35);
+  pointer-events: none;
+  animation: composer-stop-breathe 1.8s ease-in-out infinite;
+}
+.composer-send.is-stop:hover {
+  filter: brightness(1.06);
+  box-shadow: 0 3px 10px rgb(var(--danger-rgb) / 0.36);
+}
+.composer-send.is-stop:active { transform: scale(0.96); }
+.composer-send.is-stop .composer-stop-ico { display: block; }
+@keyframes composer-stop-breathe {
+  0%, 100% { opacity: 0.28; transform: scale(0.92); }
+  50% { opacity: 0.85; transform: scale(1.05); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-send.is-stop::before { animation: none; opacity: 0.45; transform: none; }
+}
+.composer-send:disabled { cursor: default; }
+.composer-send-ico { display: block; }
+.composer-coworker-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  max-width: 9rem; padding: 4px 9px; border-radius: 999px;
+  font-size: var(--fs-meta); color: var(--muted);
+  background: var(--paper); border: 1px solid transparent;
+}
+.composer-disclaimer {
+  margin: 8px auto 0; text-align: center;
+  font-size: var(--fs-label); color: var(--faint); letter-spacing: 0.01em;
+  line-height: 1.2;
+  user-select: none; pointer-events: none;
+}
+
+/* Permission mode chip — glanceable risk color inside the cabin toolbar. */
+.mode-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  max-width: 13rem; padding: 4px 9px 4px 8px; border-radius: 999px;
+  font: inherit; font-size: var(--fs-meta); font-weight: 500; line-height: 1.2;
+  border: 1px solid transparent; cursor: pointer; background: var(--paper); color: var(--muted);
+}
+.mode-chip:hover { filter: brightness(0.98); }
+.mode-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mode-chip-caret { opacity: 0.55; flex: none; }
+.mode-chip-paused { font-size: var(--fs-label); font-weight: 500; }
+.mode-chip--ask {
+  color: var(--accent); background: var(--accent-soft); border-color: rgb(var(--accent-rgb) / 0.18);
+}
+.mode-chip--discuss {
+  color: var(--muted); background: var(--paper); border-color: var(--line);
+}
+.mode-chip--auto {
+  color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line);
+}
+.mode-chip--bypass {
+  color: var(--danger); background: var(--danger-soft); border-color: rgb(var(--danger-rgb) / 0.22);
+}
+.mode-chip--bypass .mode-chip-ico { color: var(--danger); }
+.mode-chip--ask .mode-chip-ico { color: var(--accent); }
+.mode-chip--auto .mode-chip-ico { color: var(--ok); }
 .voice-wave-line { flex: 1; min-width: 28px; border-top: 1px dashed var(--line-strong); }
 .voice-wave-bars { height: 28px; display: inline-flex; align-items: center; gap: 2px; color: var(--accent); }
 .voice-wave-bars i {
@@ -987,10 +1698,16 @@ button.btn.danger { color: var(--accent); }
   padding: 0;
   background: var(--canvas);
   backdrop-filter: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.right-rail.artifact-mode > .artifact-viewer {
+  flex: 1;
+  min-height: 0;
 }
 .main.rail-open:has(.right-rail.artifact-mode) .main-chat { margin-right: var(--artifact-rail-w); }
 .main.rail-open:has(.right-rail.artifact-mode) .main-topbar { right: var(--artifact-rail-w); }
-.artifact-head { display: flex; justify-content: space-between; gap: 14px; align-items: center; }
 .rail-section { border-bottom: 1px solid var(--line); padding: 14px 0; }
 .rail-section-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; min-height: 24px; }
 .rail-section-toggle { flex: 1; display: flex; gap: 8px; align-items: center; cursor: pointer; font: inherit; font-size: var(--fs-ui); font-weight: 600; color: var(--ink); user-select: none; border: 0; background: transparent; padding: 0; text-align: left; }
@@ -1159,11 +1876,6 @@ html[data-theme="dark"] .aglyph-f7 { color: #9aa5b3; }
 .artifact-name { display: flex; flex-direction: column; gap: 1px; font-size: var(--fs-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-row-meta { font-size: var(--fs-label); color: var(--faint); font-weight: 400; }
 .artifact-open { font-size: var(--fs-meta); color: var(--faint); }
-.artifact-viewer { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-.artifact-head {
-  flex: none; min-height: 58px; padding: 10px 18px; border-bottom: 1px solid var(--line);
-  background: var(--glass); backdrop-filter: blur(12px);
-}
 .artifact-icon-btn {
   width: 30px; height: 30px; display: grid; place-items: center;
   color: var(--muted);
@@ -1175,14 +1887,229 @@ html[data-theme="dark"] .aglyph-f7 { color: #9aa5b3; }
 .artifact-title span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .artifact-sep { color: var(--faint); font-weight: 400; }
 .artifact-path { font-size: var(--fs-meta); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
-.artifact-preview { min-height: 0; flex: 1; overflow: auto; background: var(--panel); }
-.artifact-frame { width: 100%; height: 100%; min-height: calc(100vh - 86px); border: 0; background: #fff; }
-/* Checkerboard backdrop so white/transparent images still read as an image, not a blank pane. */
-.artifact-image {
-  max-width: 100%; display: block; margin: 20px auto; border-radius: 8px;
-  border: 1px solid var(--line);
-  background: repeating-conic-gradient(var(--check-a) 0% 25%, var(--check-b) 0% 50%) 0 0 / 20px 20px;
+.artifact-viewer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
 }
+.artifact-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  flex: none;
+  min-height: 36px;
+  padding: 6px 10px 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--chrome);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.artifact-tabs::-webkit-scrollbar { display: none; }
+.artifact-tab {
+  display: inline-flex;
+  align-items: center;
+  max-width: 180px;
+  flex: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--muted);
+}
+.artifact-tab.is-active {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--ink);
+}
+.artifact-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 4px 7px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.artifact-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifact-tab-close {
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  flex: none;
+}
+.artifact-tab-close:hover { color: var(--ink); background: rgb(var(--ink-rgb) / 0.06); }
+.artifact-tab-back {
+  margin-left: auto;
+  margin-right: 4px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  font: inherit;
+  font-size: var(--fs-label);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.artifact-tab-back:hover { color: var(--ink); }
+.artifact-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  align-items: center;
+  flex: none;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.artifact-preview { min-height: 0; flex: 1; overflow: auto; background: var(--panel); }
+.artifact-preview.is-image {
+  position: relative;
+  overflow: hidden;
+  padding: 0;
+}
+.artifact-frame { width: 100%; height: 100%; min-height: calc(100vh - 86px); border: 0; background: #fff; }
+/* Canvas-style image workspace (dotted grid + white board + zoom tools). */
+.artifact-canvas {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: #eceff3;
+  cursor: grab;
+  overscroll-behavior: contain;
+}
+.artifact-canvas.is-panning { cursor: grabbing; user-select: none; }
+.artifact-canvas.has-grid {
+  background-color: #eceff3;
+  background-image: radial-gradient(circle, #c8ced8 0.9px, transparent 1px);
+  background-size: 18px 18px;
+}
+html[data-theme="dark"] .artifact-canvas {
+  background: #1a1c20;
+}
+html[data-theme="dark"] .artifact-canvas.has-grid {
+  background-color: #1a1c20;
+  background-image: radial-gradient(circle, #3a3f48 0.9px, transparent 1px);
+}
+.artifact-board {
+  display: inline-flex;
+  margin: 36px;
+  padding: 28px;
+  background: #fff;
+  border-radius: 4px;
+  box-shadow: 0 1px 0 rgb(0 0 0 / 0.04), 0 8px 28px -16px rgb(0 0 0 / 0.28);
+}
+.artifact-board.is-fit {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: calc(100% - 72px);
+  height: calc(100% - 72px);
+  min-height: 200px;
+  margin: 36px;
+}
+html[data-theme="dark"] .artifact-board { background: #111317; }
+.artifact-image {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+  margin: 0;
+  border-radius: 2px;
+  background: transparent;
+  pointer-events: none;
+}
+.artifact-canvas-empty {
+  display: grid;
+  place-items: center;
+  width: min(240px, 40vw);
+  height: min(180px, 30vh);
+  color: var(--faint);
+}
+.artifact-canvas-tools {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 22px -14px rgba(0, 0, 0, 0.4);
+}
+.artifact-tool-btn,
+.artifact-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.artifact-tool-btn {
+  width: 30px;
+  height: 30px;
+}
+.artifact-tool-btn:hover,
+.artifact-zoom-btn:hover { color: var(--ink); background: rgb(var(--ink-rgb) / 0.06); }
+.artifact-tool-btn.is-on { color: var(--accent); background: var(--accent-soft); }
+.artifact-zoom-btn { height: 30px; padding: 0 8px; }
+.artifact-zoom-wrap { position: relative; }
+.artifact-zoom-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 108px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 28px -14px rgba(0, 0, 0, 0.4);
+}
+.artifact-zoom-option {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-meta);
+  text-align: left;
+  cursor: pointer;
+}
+.artifact-zoom-option:hover { background: rgb(var(--ink-rgb) / 0.06); }
+.artifact-zoom-option.is-active { color: var(--accent); font-weight: 600; }
 .artifact-code { margin: 0; padding: 22px 26px; font-family: var(--mono); font-size: var(--fs-ui); line-height: 1.55; white-space: pre-wrap; color: var(--ink); }
 /* Non-previewable binaries (Office docs): a centered prompt to open in the default app. */
 .artifact-open-prompt {
@@ -1433,24 +2360,131 @@ html[data-theme="dark"] .aglyph-f7 { color: #9aa5b3; }
 .seg button { font: inherit; font-size: var(--fs-ui); padding: 5px 14px; border: none; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; }
 .seg button.active { background: var(--accent-soft); color: var(--ink); }
 
-/* Model checklist (Onboarding + Configure Models): tick = in the composer picker. */
+/* Fetch-model modal: dense two-column picker for large catalogs. */
+.mlist-fetch-modal-head { padding: 16px 20px 0; }
+.mlist-fetch-modal-title-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+}
+.mlist-fetch-count {
+  flex: none; font-size: var(--fs-meta); color: var(--muted);
+  background: var(--chrome); border-radius: 999px; padding: 2px 9px;
+}
+.mlist-fetch-search {
+  display: flex; gap: 8px; align-items: center; padding: 12px 20px 6px;
+}
+.mlist-fetch-search-input {
+  flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line-strong);
+  border-radius: 8px; padding: 7px 10px; color: var(--ink); font: inherit;
+  font-size: var(--fs-ui); outline: none;
+}
+.mlist-fetch-search-input:focus { border-color: var(--accent); }
+.mlist-fetch-link {
+  flex: none; border: 0; background: transparent; color: var(--muted);
+  font: inherit; font-size: var(--fs-meta); cursor: pointer; padding: 0 2px;
+}
+.mlist-fetch-link:hover { color: var(--ink); }
+.mlist-fetch-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 4px 20px 8px;
+}
+.mlist-fetch-select-all {
+  display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+  font-size: var(--fs-meta); color: var(--muted);
+}
+.mlist-fetch-select-all input { accent-color: var(--accent); margin: 0; }
+.mlist-fetch-list {
+  flex: 1; min-height: 180px; max-height: min(58vh, 480px);
+  overflow-x: hidden; overflow-y: auto;
+  margin: 0 16px 10px; padding: 4px; border: 1px solid var(--line); border-radius: 10px;
+  display: flex; flex-direction: column; gap: 1px;
+}
+.mlist-fetch-cell {
+  display: flex; align-items: center; gap: 8px;
+  min-width: 0; width: 100%; box-sizing: border-box;
+  padding: 6px 10px; border-radius: 7px; cursor: pointer;
+  background: var(--panel);
+}
+.mlist-fetch-cell:hover { background: var(--chrome); }
+.mlist-fetch-cell.on { background: var(--accent-soft); }
+.mlist-fetch-cell input { accent-color: var(--accent); margin: 0; flex: 0 0 auto; }
+.mlist-fetch-cell-name {
+  flex: 1 1 auto; min-width: 0; font-size: var(--fs-ui); color: var(--ink); line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mlist-fetch-cell:not(.on) .mlist-fetch-cell-name { color: var(--muted); }
+.mlist-fetch-empty {
+  padding: 28px 12px; text-align: center;
+  font-size: var(--fs-meta); color: var(--faint);
+}
+.mlist-fetch-modal-foot {
+  display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 16px;
+  border-top: 1px solid var(--line);
+}
 .mlist { display: flex; flex-direction: column; gap: 1px; margin: 6px 0 4px; }
-.mlist-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; }
+.mlist-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px;
+  position: relative;
+}
 .mlist-row:hover { background: var(--panel); }
-.mlist-main { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; cursor: pointer; }
-.mlist-main input { accent-color: var(--accent); margin: 0; }
-.mlist-name { font-size: var(--fs-ui); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mlist-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; }
+.mlist-main input { accent-color: var(--accent); margin: 0; flex: none; }
+.mlist-name {
+  font-size: var(--fs-ui); color: var(--ink); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; min-width: 0; flex: 0 1 auto;
+}
+.mlist-main .mlist-default { flex: none; }
 .mlist-row.off .mlist-name { color: var(--muted); }
+.mlist-actions {
+  position: relative; flex: none; display: flex; align-items: center; gap: 8px; margin-left: auto;
+}
+.mlist-probe-status {
+  flex: none; font-size: var(--fs-label); color: var(--faint); min-width: 2.5rem; text-align: right;
+}
+.mlist-probe-status.ok { color: var(--ok); }
+.mlist-probe-status.err { color: var(--danger); }
+.mlist-probe-status.busy { color: var(--muted); }
+.mlist-probe {
+  flex: none; border: 1px solid var(--line); background: transparent; color: var(--muted);
+  border-radius: 6px; padding: 2px 8px; font-size: var(--fs-label); cursor: pointer;
+}
+.mlist-probe:hover:not(:disabled) { color: var(--ink); border-color: var(--line-strong); }
+.mlist-probe:disabled { opacity: 0.5; cursor: default; }
 .mlist-default {
   background: var(--ink); color: var(--panel); font-size: var(--fs-label); font-weight: 600;
-  padding: 2px 9px; border-radius: 999px; letter-spacing: 0.03em; flex: none;
+  padding: 0 7px; line-height: 1.5; border-radius: 999px; letter-spacing: 0.03em; flex: none;
 }
-.mlist-make {
-  visibility: hidden; border: 1px solid var(--line-strong); background: var(--panel);
-  border-radius: 7px; padding: 3px 9px; font-size: var(--fs-meta); color: var(--muted); cursor: pointer; flex: none;
+.mlist-image-tag {
+  flex: none; font-size: var(--fs-label); color: var(--muted); border: 1px solid var(--line);
+  border-radius: 999px; padding: 1px 7px;
 }
-.mlist-row:hover .mlist-make { visibility: visible; }
-.mlist-make:hover { color: var(--ink); border-color: var(--ink); }
+.mlist-image-tag.on { color: var(--accent); border-color: var(--accent); }
+.picker-kind {
+  position: absolute; top: 10px; right: 10px;
+  display: grid; place-items: center; width: 22px; height: 22px;
+  border-radius: 6px; color: var(--muted); background: var(--chrome);
+  pointer-events: none;
+}
+.picker-remove {
+  position: absolute; top: 10px; right: 34px;
+  line-height: 1; padding: 2px;
+}
+/* Checklist: hover-only, out of flow so it never shifts 未测 / 测试. Same capsule as .mlist-default. */
+.mlist-actions .mlist-make {
+  position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%);
+  opacity: 0; pointer-events: none; white-space: nowrap;
+  border: none; background: var(--ink); color: var(--panel);
+  border-radius: 999px; padding: 0 7px; line-height: 1.5;
+  font-size: var(--fs-label); font-weight: 600; letter-spacing: 0.03em; cursor: pointer;
+}
+.mlist-row:hover .mlist-actions .mlist-make { opacity: 1; pointer-events: auto; }
+/* Picker cards: show on card hover; same black capsule as the 默认 badge. */
+.picker-make {
+  flex: none; opacity: 0; pointer-events: none; white-space: nowrap;
+  border: none; background: var(--ink); color: var(--panel);
+  border-radius: 999px; padding: 0 7px; line-height: 1.5;
+  font-size: var(--fs-label); font-weight: 600; letter-spacing: 0.03em; cursor: pointer;
+}
+.group:hover .picker-make { opacity: 1; pointer-events: auto; }
 .mlist-add { display: flex; gap: 8px; margin-top: 8px; }
 .mlist-add input {
   flex: 1; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px;
@@ -1778,18 +2812,127 @@ button.btn.ghost:hover { color: var(--ink); }
 
 /* ---- Attachments ----------------------------------------------------------- */
 .composer.dragging { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.attach-chip {
-  position: relative; display: inline-flex; align-items: center; gap: 6px;
-  border: 1px solid var(--line-strong); border-radius: 9px; background: var(--paper);
-  padding: 5px 9px; font-size: var(--fs-meta); color: var(--muted); max-width: 220px;
+/* Transcript / leftover attachment chips — match composer rounded-rect tokens. */
+.attach-chip.pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(240px, 56vw);
+  padding: 4px 10px 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: 1.15;
+  min-height: 1.4em;
+  box-sizing: border-box;
+  flex: 0 1 auto;
 }
-.attach-chip .attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attach-chip.img { padding: 0; border: none; background: transparent; }
-.attach-chip.img img { width: 46px; height: 46px; object-fit: cover; border-radius: 9px; border: 1px solid var(--line-strong); display: block; }
-.attach-x {
-  position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 50%;
-  border: none; background: var(--solid); color: var(--on-solid); font-size: var(--fs-label); line-height: 1; cursor: pointer;
-  display: grid; place-items: center;
+html[data-theme="dark"] .attach-chip.pill {
+  background: rgb(255 255 255 / 0.06);
+  border-color: var(--line-strong);
+}
+.attach-chip .attach-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.attach-chip .attach-lead {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 4px;
+}
+.attach-chip .attach-type-ico {
+  width: 16px;
+  height: 16px;
+  display: block;
+  object-fit: contain;
+}
+.attach-chip .attach-ico { display: grid; place-items: center; }
+.attach-chip .attach-x-swap {
+  display: none;
+  place-items: center;
+  color: var(--ink);
+}
+.attach-chip.pill:hover .attach-ico { display: none; }
+.attach-chip.pill:hover .attach-x-swap { display: grid; }
+.attach-chip.pill:hover .attach-lead { background: rgb(var(--ink-rgb) / 0.08); }
+/* Path tip above the pill on hover (WorkBuddy) — shared by attach + reply art chips. */
+.attach-chip .attach-tip,
+.chip-path-tip {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  z-index: 50;
+  max-width: min(420px, 80vw);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #2b2b2b;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.45);
+}
+.attach-chip .attach-tip::after,
+.chip-path-tip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  margin-left: -5px;
+  border: 5px solid transparent;
+  border-top-color: #2b2b2b;
+}
+.attach-chip.pill:hover .attach-tip,
+.art-chip:hover .chip-path-tip { display: block; }
+.attach-chip.img {
+  position: relative;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 9px;
+}
+.attach-chip.img > img {
+  width: 46px;
+  height: 46px;
+  object-fit: cover;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  display: block;
+}
+.attach-chip.img .attach-x {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: var(--solid);
+  color: var(--on-solid);
+  font-size: var(--fs-label);
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
 }
 .icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
@@ -1797,8 +2940,98 @@ button.btn.ghost:hover { color: var(--ink); }
   background: transparent; color: var(--muted); cursor: pointer; flex: none;
 }
 .icon-btn:hover { color: var(--ink); background: var(--paper); }
-/* in-transcript attachments on a user bubble */
-.bubble-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+/* in-transcript attachments on a user bubble — same pill chip as the composer */
+.bubble-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.bubble-user.bubble-user-chips {
+  /* File-only send: chips are the message (no solid bubble chrome). */
+  padding: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.bubble-user.bubble-user-chips .bubble-attachments { margin-bottom: 0; justify-content: flex-end; }
+.bubble-user .attach-chip.pill.transcript-attach-chip {
+  margin: 0 4px 0 0;
+  vertical-align: middle;
+  /* Keep ink color even inside bg-solid / text-onSolid bubbles */
+  color: var(--ink);
+  font: inherit;
+  /* Slimmer than composer: bubble body line is tighter; avoid overpowering prose. */
+  padding: 1px 7px 1px 4px;
+  min-height: 0;
+  line-height: 1.25;
+  gap: 4px;
+  /*
+   * Bubble fill is --solid (#f0f1f4). Chip sits a step darker so the token reads;
+   * hover lightens toward panel white (border stays put).
+   */
+  background: var(--chrome-hover);
+  border: 1px solid var(--line-strong);
+  box-shadow: none;
+  /* Non-openable default; `.is-openable` unlocks pointer + click-to-open. */
+  cursor: default;
+}
+html[data-theme="dark"] .bubble-user .attach-chip.pill.transcript-attach-chip {
+  background: rgb(0 0 0 / 0.28);
+  border-color: var(--line-strong);
+  box-shadow: none;
+}
+.bubble-user .attach-chip.pill.transcript-attach-chip.is-openable {
+  cursor: pointer;
+}
+.bubble-user .attach-chip.pill.transcript-attach-chip.is-openable:hover {
+  border-color: var(--line-strong);
+  background: var(--panel);
+  filter: none;
+  box-shadow: none;
+}
+html[data-theme="dark"] .bubble-user .attach-chip.pill.transcript-attach-chip.is-openable:hover {
+  border-color: var(--line-strong);
+  background: rgb(255 255 255 / 0.14);
+}
+.bubble-user .attach-chip.pill.transcript-attach-chip:last-child { margin-right: 0; }
+.bubble-user .attach-chip.pill.transcript-attach-chip .attach-lead {
+  width: 14px;
+  height: 14px;
+  cursor: inherit;
+  pointer-events: none;
+}
+.bubble-user .attach-chip.pill.transcript-attach-chip .attach-type-ico {
+  width: 13px;
+  height: 13px;
+}
+.bubble-user .attach-chip.pill.transcript-attach-chip:hover .attach-ico { display: grid; }
+.bubble-user .attach-chip.pill.transcript-attach-chip:hover .attach-x-swap { display: none; }
+.bubble-user .attach-chip.pill.transcript-attach-chip:hover .attach-lead { background: transparent; }
+.bubble-user .attach-chip.pill.transcript-attach-chip .chip-image-preview {
+  display: none;
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  top: auto;
+  z-index: 55;
+  width: 220px;
+  max-width: min(220px, 60vw);
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 10px 28px -14px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+.bubble-user .attach-chip.pill.transcript-attach-chip.preview-below .chip-image-preview {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+.bubble-user .attach-chip.pill.transcript-attach-chip .chip-image-preview img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 7px;
+  display: block;
+}
+.bubble-user .attach-chip.pill.transcript-attach-chip:hover .chip-image-preview {
+  display: block;
+}
 .msg-img { max-width: 220px; max-height: 220px; border-radius: 10px; border: 1px solid var(--line-strong); display: block; }
 .msg-file { font-size: var(--fs-meta); color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
 
@@ -1953,22 +3186,145 @@ details[open] > .transcript-disclosure > svg { transform: rotate(0); }
 .turn-narr p { margin: 0 0 4px; }
 .turn-narr p:last-child { margin-bottom: 0; }
 
-/* §34 (UX-016): [Title](artifact:path) renders as a chip that opens the artifact viewer */
+/* §34 (UX-016): inline WorkBuddy-style file pill — sits in the sentence, light wash + icon. */
 .art-chip {
-  display: inline-flex; align-items: center; gap: 9px; margin: 6px 0 2px;
-  padding: 6px 12px 6px 9px; border: 1px solid var(--line); border-radius: 10px;
-  background: var(--paper); cursor: pointer; font: inherit; font-size: var(--fs-ui); color: var(--ink);
-  text-align: left; max-width: 100%;
+  position: relative;
+  display: inline-flex; align-items: center; gap: 6px; vertical-align: baseline;
+  max-width: min(100%, 28rem); margin: 0 2px; padding: 2px 10px 2px 6px;
+  border: 0; border-radius: 8px;
+  background: rgb(var(--accent-rgb) / 0.16); color: var(--ink);
+  cursor: pointer; font: inherit; font-size: 0.95em; font-weight: 550;
+  text-align: left; line-height: 1.35;
 }
-.art-chip:hover { border-color: var(--accent); }
+/* Hover lightens; path uses the shared dark chip tip (not native title). */
+.art-chip:hover { background: rgb(var(--accent-rgb) / 0.08); }
 .art-chip-ico {
-  width: 26px; height: 26px; border-radius: 7px; flex: none;
-  background: var(--accent-soft); color: var(--accent); display: grid; place-items: center;
+  width: 18px; height: 18px; border-radius: 5px; flex: none;
+  background: rgb(var(--accent-rgb) / 0.16); color: var(--accent);
+  display: grid; place-items: center;
 }
-.art-chip-meta { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
-.art-chip-meta b { font-size: var(--fs-ui); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.art-chip-meta span { font-size: var(--fs-label); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.art-chip-open { margin-left: 8px; flex: none; font-size: var(--fs-meta); color: var(--accent); font-weight: 500; }
+.art-chip.is-html .art-chip-ico,
+.art-chip.is-code .art-chip-ico { background: rgb(124 92 255 / 0.16); color: #6b4fe0; }
+.art-chip.is-image .art-chip-ico { background: rgb(46 160 120 / 0.16); color: #2a9a6e; }
+.art-chip-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* Image deliverables in replies: visible thumbnail + filename chip (click → artifact rail). */
+.art-chip.art-image-card {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  vertical-align: top;
+  max-width: min(260px, 100%);
+  margin: 8px 4px 8px 0;
+  padding: 0;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  box-shadow: none;
+  overflow: hidden;
+  cursor: default;
+}
+.art-chip.art-image-card:hover {
+  background: var(--paper);
+  border-color: var(--line-strong);
+}
+.art-image-hit {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.art-image-thumb {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 120px;
+  max-height: 220px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgb(var(--ink-rgb) / 0.04);
+}
+.art-image-thumb.has-src {
+  min-height: 0;
+}
+.art-image-thumb img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  display: block;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+.art-image-thumb-ph {
+  color: var(--faint);
+  display: grid;
+  place-items: center;
+}
+.art-image-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 2px 1px;
+}
+.art-chip.art-image-card .art-chip-ico {
+  background: rgb(46 160 120 / 0.16);
+  color: #2a9a6e;
+}
+/* Right-click menu on image cards (open folder / default app / add to chat / copy / save). */
+.art-ctx-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 196px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+.art-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-ui);
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+.art-ctx-item:hover,
+.art-ctx-item:focus-visible {
+  background: rgb(var(--ink-rgb) / 0.06);
+  outline: none;
+}
+.art-ctx-item svg {
+  color: var(--muted);
+  flex: none;
+}
+.art-ctx-block { display: block; }
+.art-ctx-sep {
+  display: block;
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
 
 /* Seventeenth pass: [Board · N items](board:) — the lead's one-time board mention, an
    inline pill (smaller than the artifact chip: it opens a panel, not a document). */
@@ -2835,9 +4191,10 @@ html[data-platform="linux"] ::-webkit-scrollbar-thumb:hover { background-color: 
 .app.tauri-overlay.is-fullscreen .surface-window-drag {
   display: none; /* chrome rows own drag; strip would cover the first content line */
 }
-.app.tauri-overlay.is-fullscreen.surface-fullpage > main {
-  padding-top: 0;
-}
+/* Do NOT zero padding-top for every fullpage main here. Settings / Inbox / Audit /
+   Persona have no sticky titleband — they still need the 36px gutter so content
+   doesn't jam under the traffic-light band. Kit / industry / automations already
+   set padding-top: 0 via their data-testid rules above. */
 .app.tauri-overlay.is-fullscreen .sim-traffic-lights {
   display: none;
 }
@@ -3148,14 +4505,158 @@ html[data-theme="dark"] { --bar-model:#4c8dff; --bar-tool:#3fb8ad; --bar-wait:#3
 .p3-event:not(:disabled):hover span:nth-child(2) { text-decoration:underline; }
 .p3-diff { font-family:var(--mono); font-size:var(--fs-label); white-space:pre-wrap; background:var(--paper); border:1px solid var(--line); border-radius:6px; padding:6px 8px; max-height:260px; overflow:auto; color:var(--muted); }
 /* the turn footer: always under the last answer, on hover for older ones (Q9) */
-.turnfoot-wrap { margin-top:2px; }
+.turnfoot-wrap { margin-top: 14px; }
 .turnfoot-wrap:not(.last) .turnfoot { opacity:0; transition:opacity .15s; }
 .group:hover .turnfoot-wrap .turnfoot, .turnfoot-wrap:focus-within .turnfoot { opacity:1; }
-.turnfoot { display:flex; align-items:center; flex-wrap:wrap; gap:4px; font-size:var(--fs-label); color:var(--faint); }
-.turnfoot .sep { margin:0 2px; color:var(--faint); }
+
+/* User-message footnote (WorkBuddy): clock · copy / rollback / edit */
+.userfoot-wrap { margin-top: 14px; width: 100%; }
+.userfoot-wrap:not(.last) .userfoot { opacity: 0; transition: opacity .15s; }
+.group:hover .userfoot-wrap .userfoot,
+.userfoot-wrap:focus-within .userfoot { opacity: 1; }
+.userfoot {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  flex-wrap: wrap; font-size: var(--fs-ui); color: var(--faint);
+}
+.userfoot-time { flex: none; line-height: 1; white-space: nowrap; }
+.userfoot-actions { display: inline-flex; align-items: center; gap: 2px; }
+
+/* Produced-file cards above the latest answer footer (ref: gray row · open CTA · view all). */
+.turn-artifacts {
+  display: flex; flex-direction: column; gap: 8px;
+  margin: 10px 0 12px; max-width: 560px;
+}
+.turn-artifacts-linkonly { margin: 4px 0 8px; }
+.turn-art-card {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px 10px 10px;
+  border-radius: 14px;
+  background: var(--paper);
+  border: 1px solid transparent;
+}
+.turn-art-main {
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 10px;
+  border: 0; background: transparent; padding: 0;
+  text-align: left; cursor: pointer; color: inherit;
+}
+.turn-art-ico {
+  flex: none; width: 36px; height: 36px; border-radius: 10px;
+  display: grid; place-items: center;
+  background: rgb(124 92 255 / 0.14); color: #6b4fe0;
+}
+.turn-art-ico.is-image { background: rgb(46 160 120 / 0.14); color: #2a9a6e; }
+.turn-art-ico.is-markdown,
+.turn-art-ico.is-text { background: rgb(var(--ink-rgb) / 0.06); color: var(--muted); }
+.turn-art-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.turn-art-name {
+  font-size: var(--fs-ui); font-weight: 600; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.turn-art-size { font-size: var(--fs-label); color: var(--faint); }
+.turn-art-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.turn-art-menu-wrap { position: relative; }
+.turn-art-ico-btn {
+  width: 28px; height: 28px; display: grid; place-items: center;
+  border: 0; border-radius: 8px; background: transparent; color: var(--faint);
+  cursor: pointer; padding: 0;
+}
+.turn-art-ico-btn:hover { color: var(--ink); background: rgb(var(--ink-rgb) / 0.05); }
+.turn-art-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 30;
+  min-width: 168px; padding: 4px;
+  border-radius: 10px; border: 1px solid var(--line);
+  background: var(--panel); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
+}
+.turn-art-menu button {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  border: 0; background: transparent; border-radius: 7px;
+  padding: 7px 8px; font-size: var(--fs-ui); color: var(--ink);
+  cursor: pointer; text-align: left;
+}
+.turn-art-menu button:hover { background: var(--paper); }
+.turn-art-menu button svg { color: var(--muted); flex: none; }
+.turn-art-share {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 30px; padding: 0 12px 0 10px; margin-left: 2px;
+  border: 0; border-radius: 999px;
+  background: var(--ink); color: var(--canvas);
+  font-size: var(--fs-ui); font-weight: 550; cursor: pointer;
+}
+.turn-art-share:hover { opacity: 0.92; }
+.turn-art-all {
+  align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 2px;
+  border: 0; background: transparent; padding: 0 2px;
+  font-size: var(--fs-ui); color: var(--faint); cursor: pointer;
+}
+.turn-art-all:hover { color: var(--ink); }
+/* Ref bar: left icon actions · right quiet meta (duration / tokens / Trace / clock). */
+.turnfoot {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  flex-wrap:wrap; font-size:var(--fs-ui); color:var(--faint);
+}
+.turnfoot-actions { display:inline-flex; align-items:center; gap:2px; }
+.turnfoot-meta { display:inline-flex; align-items:center; flex-wrap:wrap; gap:2px; margin-left:auto; }
+.turnfoot .sep { margin:0 3px; color:var(--faint); opacity:.7; }
 .turnfoot .c-review { color:var(--bar-review); }
-.turnfoot .thumb { background:none; border:0; padding:0 2px; cursor:pointer; filter:grayscale(1); opacity:.6; font-size:12px; }
-.turnfoot .thumb.sel, .turnfoot .thumb:hover { filter:none; opacity:1; }
+.turnfoot-ico {
+  position:relative;
+  width:26px; height:26px; display:grid; place-items:center;
+  border:0; border-radius:6px; background:transparent; color:var(--faint);
+  cursor:pointer; padding:0;
+}
+.turnfoot-ico:hover { color:var(--ink); background:rgb(var(--ink-rgb) / 0.05); }
+.turnfoot-ico.thumb.sel { color:var(--accent); background:var(--accent-soft); }
+/* Keep the 26px icon slot — swapping in「已复制」used to wrap vertically inside the fixed width. */
+.turnfoot-ico.is-copied { color: var(--ok); }
+.turnfoot-ico.is-copied[data-tip]::after,
+.turnfoot-ico.is-copied[data-tip]::before {
+  opacity: 1;
+  visibility: visible;
+}
+.turnfoot-copied { font-size:var(--fs-ui); color:var(--ok); padding:0 4px; white-space:nowrap; }
+/* Instant custom tip — replaces native title (no browser delay, quieter chrome). */
+.turnfoot-ico[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%);
+  z-index: 20;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--canvas);
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.turnfoot-ico[data-tip]::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 2px);
+  transform: translateX(-50%);
+  z-index: 20;
+  border: 4px solid transparent;
+  border-bottom-color: var(--ink);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.turnfoot-ico[data-tip]:hover::after,
+.turnfoot-ico[data-tip]:hover::before,
+.turnfoot-ico[data-tip]:focus-visible::after,
+.turnfoot-ico[data-tip]:focus-visible::before {
+  opacity: 1;
+  visibility: visible;
+}
 .p3-ratecard { margin-top:8px; max-width:520px; border:1px solid var(--line); border-radius:12px; background:var(--panel); padding:12px 14px; font-size:var(--fs-meta); color:var(--ink); }
 .p3-pill { border:1px solid var(--line); border-radius:999px; padding:2px 10px; background:var(--paper); color:var(--muted); cursor:pointer; font-size:var(--fs-meta); }
 .p3-pill.on { border-color:var(--accent); color:var(--accent); background:var(--accent-soft); }

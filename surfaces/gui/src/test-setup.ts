@@ -12,3 +12,34 @@ i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
   returnNull: false,
 });
+
+// Contenteditable selection / tip placement may call Range#getBoundingClientRect —
+// jsdom's Range stub omits geometry APIs and throws without this polyfill.
+const emptyRect = (): DOMRect =>
+  ({
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    toJSON() {
+      return this;
+    },
+  }) as DOMRect;
+
+if (typeof Range !== "undefined") {
+  if (typeof Range.prototype.getBoundingClientRect !== "function") {
+    Range.prototype.getBoundingClientRect = emptyRect;
+  }
+  if (typeof Range.prototype.getClientRects !== "function") {
+    Range.prototype.getClientRects = () =>
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as DOMRectList;
+  }
+}

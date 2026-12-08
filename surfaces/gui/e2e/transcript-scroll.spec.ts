@@ -79,5 +79,6 @@ test("bubbles carry hover copy + timestamp without layout shift", async ({ page 
 
   // Copy actually copies (the fixture page runs with clipboard permission in Chromium).
   await meta.first().click();
-  await expect(page.getByText("Copied").first()).toBeVisible();
+  await expect(meta.first()).toHaveClass(/is-copied/);
+  await expect(meta.first()).toHaveAttribute("data-tip", "Copied");
 });

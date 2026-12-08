@@ -48,3 +48,48 @@ def test_os_data_dirs_are_not_traversed(tmp_path, monkeypatch):
 
 def test_os_data_dirs_cover_mac_and_windows():
     assert {"Library", "AppData", "Application Data"} <= OS_DATA_DIRS
+
+
+def test_tool_result_spills_are_not_listed_as_artifacts(tmp_path):
+    """Bounded tool-result dumps (0005-read_file-content.txt) are mid-turn
+    intermediates — never "产出文件" cards / rail artifacts."""
+    ws = tmp_path / "scratch"
+    ws.mkdir()
+    (ws / "report.html").write_text("<h1>final</h1>", encoding="utf-8")
+    spill = ws / "tool-output"
+    spill.mkdir()
+    (spill / "0005-read_file-content.txt").write_text("huge", encoding="utf-8")
+    (spill / "0006-read_file-content.txt").write_text("huge2", encoding="utf-8")
+    # Same naming sometimes lands at scratch root.
+    (ws / "0007-run_shell.txt").write_text("shell dump", encoding="utf-8")
+
+    m = SessionManager(data_dir=tmp_path / "data", workspace=str(ws))
+    # Orphan/temp workspace → scan root is the workspace itself.
+    names = [a["name"] for a in m.list_artifacts("s1")]
+    assert "report.html" in names
+    assert "0005-read_file-content.txt" not in names
+    assert "0006-read_file-content.txt" not in names
+    assert "0007-run_shell.txt" not in names
+
+
+def test_intermediate_named_dumps_are_not_listed_as_artifacts(tmp_path):
+    """MCP/working dumps (*_raw*, *tmp*, cache dirs) are not final handoffs."""
+    ws = tmp_path / "scratch"
+    ws.mkdir()
+    (ws / "tx_kline.json").write_text("{}", encoding="utf-8")
+    (ws / "tx_quote.txt").write_text("ok", encoding="utf-8")
+    (ws / "tx_quote_raw.txt").write_text("raw", encoding="utf-8")
+    (ws / "analysis_tmp.csv").write_text("a,b\n", encoding="utf-8")
+    cache = ws / "cache"
+    cache.mkdir()
+    (cache / "blob.json").write_text("{}", encoding="utf-8")
+    (ws / "summary.md").write_text("# final", encoding="utf-8")
+
+    m = SessionManager(data_dir=tmp_path / "data", workspace=str(ws))
+    names = [a["name"] for a in m.list_artifacts("s1")]
+    assert "summary.md" in names
+    assert "tx_kline.json" in names
+    assert "tx_quote.txt" in names
+    assert "tx_quote_raw.txt" not in names
+    assert "analysis_tmp.csv" not in names
+    assert "blob.json" not in names

@@ -37,8 +37,8 @@ def build_user_content(
 ) -> Any:
     """Return `str` (no attachments) or a list of OpenAI content-parts (with attachments).
 
-    Each attachment is `{"kind": "image"|"pdf"|"text", "name"?, "data_url"? (image/pdf),
-    "text"? (text)}`.
+    Each attachment is `{"kind": "image"|"pdf"|"text"|"file", "name"?, "data_url"?
+    (image/pdf), "text"? (text), "path"? (file)}`.
     Invalid/oversized attachments are skipped rather than failing the turn.
     """
     text = (text or "").strip()
@@ -58,7 +58,18 @@ def build_user_content(
         if kind == "image":
             url = a.get("data_url") or ""
             if _is_data_image(url) and len(url) <= MAX_IMAGE_CHARS:
-                parts.append({"type": "image_url", "image_url": {"url": url}})
+                # Keep `name` (and optional `path`) on the part so transcript replay can
+                # rebuild the `@filename` chip after refresh — providers only read the url.
+                name = str(a.get("name") or "").strip() or "image"
+                part: dict[str, Any] = {
+                    "type": "image_url",
+                    "image_url": {"url": url},
+                    "name": name,
+                }
+                path = str(a.get("path") or "").strip()
+                if path:
+                    part["path"] = path
+                parts.append(part)
                 added += 1
         elif kind == "pdf":
             url = a.get("data_url") or ""
@@ -74,6 +85,18 @@ def build_user_content(
             if body:
                 parts.append(
                     {"type": "text", "text": f"{ATTACHED_TEXT_PREFIX}{name}]\n{body}"}
+                )
+                added += 1
+        elif kind == "file":
+            # Path-only chip (xlsx etc. from composer `@`): tell the agent where it is.
+            name = str(a.get("name") or "file")
+            path = str(a.get("path") or "").strip()
+            if path:
+                parts.append(
+                    {
+                        "type": "text",
+                        "text": f"{ATTACHED_TEXT_PREFIX}{name}]\n{path}",
+                    }
                 )
                 added += 1
 

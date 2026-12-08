@@ -13,7 +13,7 @@ export const WINDOW_DRAG_CLASS = "window-drag";
 /** CSS class for labels inside a drag region — pointer-events: none so text never shows I-beam. */
 export const WINDOW_DRAG_LABEL_CLASS = "window-drag-label";
 
-/** Attribute toggled while a native window drag is in progress — drives `cursor: grabbing`. */
+/** Attribute toggled while a native window drag is in progress. */
 export const WINDOW_DRAGGING_ATTR = "data-window-dragging";
 
 /** Ignore the synthetic pointerup macOS/WebKit fires right as start_dragging takes over. */
@@ -28,22 +28,9 @@ export function shouldStartWindowDrag(event: { button: number; target: EventTarg
 let clearBound = false;
 let dragStartedAt = 0;
 
-function applyGrabbingCursor(on: boolean) {
-  const root = document.documentElement;
-  const body = document.body;
-  if (on) {
-    root.style.setProperty("cursor", "grabbing", "important");
-    if (body) body.style.setProperty("cursor", "grabbing", "important");
-  } else {
-    root.style.removeProperty("cursor");
-    if (body) body.style.removeProperty("cursor");
-  }
-}
-
 function clearWindowDragging() {
   if (Date.now() - dragStartedAt < WINDOW_DRAG_CLEAR_GRACE_MS) return;
   document.documentElement.removeAttribute(WINDOW_DRAGGING_ATTR);
-  applyGrabbingCursor(false);
 }
 
 function ensureClearListeners() {
@@ -54,12 +41,11 @@ function ensureClearListeners() {
   window.addEventListener("blur", clearWindowDragging);
 }
 
-/** Mark the document as mid-drag so CSS / inline cursor show grabbing (not the text I-beam). */
+/** Mark the document as mid-drag (suppresses text selection; no grab cursor). */
 export function markWindowDragging() {
   ensureClearListeners();
   dragStartedAt = Date.now();
   document.documentElement.setAttribute(WINDOW_DRAGGING_ATTR, "");
-  applyGrabbingCursor(true);
 }
 
 /** Structural event shape — works for both DOM and React PointerEvents. */

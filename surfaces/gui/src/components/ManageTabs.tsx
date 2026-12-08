@@ -16,6 +16,7 @@ import {
   resolveUnauthorized,
   unsubscribeChannel,
   setDefaultModel,
+  setImageModel,
   updateConnectorTools,
   type CloudStatus,
   type Connector,
@@ -23,10 +24,11 @@ import {
   type ModelSettings,
   type ProviderInfo,
 } from "../api";
+import { isImageGenModel } from "../modelKinds";
 import { CloudSignInInline, CloudStatusPending } from "./connectors/CloudSignIn";
 import { Icon } from "./Icon";
 import { SelectMenu } from "./SelectMenu";
-import { ModelChecklist } from "./ModelChecklist";
+import { FetchedModelPicker, ModelChecklist } from "./ModelChecklist";
 import { LlamaCppPage } from "./models/LlamaCppSetup";
 import { LocalModelsTable, YourSystem } from "./models/LocalModels";
 import { PickModelDialog } from "./models/PickModelDialog";
@@ -105,11 +107,11 @@ export function ModelsTab() {
   const [settingsError, setSettingsError] = useState(false);
   const [addingCustom, setAddingCustom] = useState(false);
   const [openCustom, setOpenCustom] = useState<string | null>(null);
-  // A custom provider's "Fetch from server": the ids its GET /models listed (offered as
-  // suggestions in the checklist) and the one-line outcome.
+  // Pull-then-add: catalog ids from GET /models → modal to search / tick / add.
   const [fetched, setFetched] = useState<string[]>([]);
   const [fetching, setFetching] = useState(false);
   const [fetchNote, setFetchNote] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const refreshSettings = () => {
     setSettingsError(false);
     getSettings()
@@ -141,17 +143,33 @@ export function ModelsTab() {
   useEffect(() => {
     setFetched([]);
     setFetchNote(null);
+    setPickerOpen(false);
   }, [ps.sel]);
 
   const fetchModels = async () => {
     if (!ps.sel) return;
     setFetching(true);
     setFetchNote(null);
+    setPickerOpen(false);
     try {
       const res = await getLocalModels(ps.sel);
       const ids = res.models.map((m) => m.name);
       setFetched(ids);
-      setFetchNote(res.error || (ids.length ? t("manage.custom_fetched_count", { count: ids.length }) : t("manage.custom_fetched_none")));
+      if (res.error) {
+        setFetchNote(res.error);
+      } else if (!ids.length) {
+        setFetchNote(t("manage.custom_fetched_none"));
+      } else {
+        const prefixed = (m: string) =>
+          ps.sel === "openai" || m.includes(":") ? m : `${ps.sel}:${m}`;
+        const pending = ids.filter((m) => !settings?.models.includes(prefixed(m)));
+        if (pending.length) {
+          setFetchNote(t("manage.custom_fetched_count", { count: ids.length }));
+          setPickerOpen(true);
+        } else {
+          setFetchNote(t("manage.fetched_all_added"));
+        }
+      }
     } catch {
       setFetchNote(t("manage.local_models_failed"));
     }
@@ -266,23 +284,57 @@ export function ModelsTab() {
               {t("manage.azure_deployment_help")}
             </p>
           )}
-          {info?.is_custom && (
-            <div className="flex items-center gap-3 mb-2.5" data-testid="custom-fetch-row">
-              <button className={BTN_BORDERED} data-testid="custom-fetch-models" disabled={fetching} onClick={() => void fetchModels()}>
-                {fetching ? t("manage.custom_fetching") : t("manage.custom_fetch_models")}
+          {/* Pull catalog → tick candidates → Add selected (custom + cloud vendors). */}
+          {ps.sel !== "bedrock" && ps.sel !== "vertex" && info?.auth !== "oauth" && (
+            <div className="flex items-center gap-3 mb-2.5" data-testid="fetch-models-row">
+              <button
+                className={BTN_BORDERED}
+                data-testid="custom-fetch-models"
+                disabled={fetching}
+                onClick={() => void fetchModels()}
+              >
+                {fetching ? t("manage.custom_fetching") : t("manage.refresh_models")}
               </button>
-              {fetchNote && <span className="text-meta text-muted" data-testid="custom-fetch-note">{fetchNote}</span>}
+              {fetchNote && (
+                <span className="text-meta text-muted" data-testid="custom-fetch-note">
+                  {fetchNote}
+                </span>
+              )}
             </div>
+          )}
+          {pickerOpen && fetched.length > 0 && (
+            <FetchedModelPicker
+              provider={ps.sel}
+              knownProviders={knownNames}
+              fetched={fetched}
+              curated={[...settings.models, ...(settings.image_models || [])]}
+              onChanged={() => refreshSettings()}
+              onClose={() => setPickerOpen(false)}
+            />
           )}
           <ModelChecklist
             provider={ps.sel}
             knownProviders={knownNames}
-            suggested={[...(info?.suggested_models || []), ...fetched].filter((m, i, a) => a.indexOf(m) === i)}
-            curated={settings.models}
+            suggested={info?.suggested_models || []}
+            curated={[...settings.models, ...(settings.image_models || [])]}
             defaultModel={settings.model}
+            imageModel={settings.image_model || ""}
             labels={settings.model_labels}
-            onChanged={(next) => setSettings((s) => (s ? { ...s, models: next.models, model: next.model } : s))}
+            probeFields={ps.fields}
+            curatedOnly
+            onChanged={() => refreshSettings()}
+            onImageModel={async (id) => {
+              await setImageModel(id);
+              refreshSettings();
+            }}
           />
+          {(settings.image_models?.length || 0) > 0 && (
+            <p className="text-meta text-muted mt-2 leading-relaxed" data-testid="image-model-note">
+              {settings.image_model
+                ? t("manage.image_model_active", { model: settings.image_model })
+                : t("manage.image_model_help")}
+            </p>
+          )}
         </div>
       ) : (
         // Unconfigured providers still show their curated models as a read-only preview — what a
@@ -477,7 +529,16 @@ function ComposerPickerCard({
     return bits.join(" · ");
   };
   const q = query.trim().toLowerCase();
-  const shown = settings.models.filter((id) => !q || id.toLowerCase().includes(q) || (settings.model_labels?.[id] || "").toLowerCase().includes(q));
+  // Chat models + curated image models (tagged; only image cards get “Use for images”).
+  const allIds = [...settings.models, ...(settings.image_models || [])].filter(
+    (id, i, a) => a.indexOf(id) === i,
+  );
+  const shown = allIds.filter(
+    (id) =>
+      !q ||
+      id.toLowerCase().includes(q) ||
+      (settings.model_labels?.[id] || "").toLowerCase().includes(q),
+  );
   return (
     <div className="mt-10" data-testid="composer-picker">
       <div className="flex items-center mb-2">
@@ -495,27 +556,56 @@ function ComposerPickerCard({
           <Icon name="plus" size={14} />
         </button>
       </div>
-      {/* Each model is a card like the provider cards above: name, then provider and any
-          saved settings; ✕ and "Make default" show on hover. No table, no dividers. */}
+      {/* Cards: type tag + default / use-for-images; ✕ on hover. */}
       <div className={"grid grid-cols-2 xl:grid-cols-3 gap-3" + (shown.length > 9 ? " max-h-[262px] overflow-y-auto pr-1 -mr-1" : "")}>
         {shown.map((id) => {
-          const isDefault = id === settings.model;
+          const isImage = isImageGenModel(id) || (settings.image_models || []).includes(id);
+          const isDefault = !isImage && id === settings.model;
+          const isImageActive = isImage && id === settings.image_model;
           return (
             <div
-              className="mlist-row group relative flex items-center gap-3 rounded-xl border border-line bg-panel/50 px-5 py-4 min-h-[70px] text-ui hover:border-lineStrong transition-colors"
+              className="picker-card group relative flex items-center gap-3 rounded-xl border border-line bg-panel/50 pl-5 pr-10 py-4 min-h-[70px] text-ui hover:border-lineStrong transition-colors"
               key={id}
               data-testid={`picker-row-${id}`}
             >
+              <span
+                className="picker-kind"
+                title={isImage ? t("models.kind_image") : t("models.kind_chat")}
+                aria-label={isImage ? t("models.kind_image") : t("models.kind_chat")}
+              >
+                <Icon name={isImage ? "image" : "chat"} size={14} />
+              </span>
               <span className="min-w-0 flex-1">
                 <button className="block w-full truncate text-left leading-tight hover:underline underline-offset-2" title={t("manage.configure_model")} onClick={() => onConfigure(id)}>
                   {title(id)}
                 </button>
-                <span className="flex items-center gap-2 mt-1 text-meta text-faint">
+                <span className="flex items-center gap-2 mt-1 text-meta text-faint min-w-0 flex-wrap">
                   <span className="truncate">{detail(id)}</span>
-                  {isDefault ? (
+                  {isImage ? (
+                    isImageActive ? (
+                      <span className="mlist-default">{t("models.default_badge")}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="picker-make"
+                        data-testid={`picker-image-${id}`}
+                        onClick={() => {
+                          void setImageModel(id).then((r) => {
+                            if (r.ok) onChanged();
+                          });
+                        }}
+                      >
+                        {t("models.make_image")}
+                      </button>
+                    )
+                  ) : isDefault ? (
                     <span className="mlist-default">{t("models.default_badge")}</span>
                   ) : (
-                    <button className="mlist-make" onClick={() => setDefaultModel(id).then(() => onChanged())}>
+                    <button
+                      type="button"
+                      className="picker-make"
+                      onClick={() => setDefaultModel(id).then(() => onChanged())}
+                    >
                       {t("models.make_default")}
                     </button>
                   )}
@@ -523,7 +613,7 @@ function ComposerPickerCard({
               </span>
               {!isDefault && (
                 <button
-                  className="text-faint hover:text-ink opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="picker-remove text-faint hover:text-ink opacity-0 group-hover:opacity-100 transition-opacity"
                   title={t("manage.remove_from_picker")}
                   onClick={() => removeModel(id).then((r) => r.ok && onChanged())}
                   data-testid={`picker-remove-${id}`}
@@ -536,7 +626,7 @@ function ComposerPickerCard({
         })}
         {shown.length === 0 && <div className="px-1 py-2 text-meta text-faint">—</div>}
       </div>
-      <p className="text-meta text-muted mt-3 leading-relaxed">{t("manage.composer_picker_help_v3")}</p>
+      <p className="text-meta text-muted mt-3 leading-relaxed">{t("manage.composer_picker_help_v4")}</p>
     </div>
   );
 }

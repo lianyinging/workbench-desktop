@@ -398,10 +398,85 @@ def test_artifact_chips_resolve_in_workspace_and_scratch(tmp_path):
     assert mgr.read_artifact(sid, "report.html")["ok"] is True
     # Absolute scratch path (what the roots context advertises) → resolves.
     assert mgr.read_artifact(sid, str(scratch / "report.html"))["ok"] is True
-    # Escapes every root → refused.
+    # Escapes every root → refused (tmp is outside home in the usual pytest layout).
     outside = tmp_path / "outside.txt"
     outside.write_text("x", encoding="utf-8")
     assert mgr.read_artifact(sid, str(outside))["ok"] is False
+
+
+def test_suggest_files_lists_workspace_and_filters(tmp_path):
+    mgr = _cowork_manager(tmp_path)
+    repo = _repo(tmp_path)
+    sid = "sessSuggest1"
+    engine = mgr.get_engine(sid, agent="code", workspace=str(repo))
+    assert engine is not None
+    mgr.save(sid, engine)
+    (repo / "notes.md").write_text("hi", encoding="utf-8")
+    (repo / "report.html").write_text("<h1>x</h1>", encoding="utf-8")
+    (repo / "tmp_draft.md").write_text("skip", encoding="utf-8")
+    sub = repo / "docs"
+    sub.mkdir()
+    (sub / "deep.txt").write_text("d", encoding="utf-8")
+    # Side scratch intermediates must not appear in @.
+    scratch = mgr.scratch_base() / sid
+    scratch.mkdir(parents=True, exist_ok=True)
+    (scratch / "scratch-only.html").write_text("<h1>no</h1>", encoding="utf-8")
+
+    top = mgr.suggest_files(sid, q="")
+    names = {f["name"] for f in top["files"]}
+    assert "notes.md" in names and "docs" in names
+    assert "scratch-only.html" not in names
+    assert "tmp_draft.md" not in names
+    assert all(not str(f["abs_path"]).startswith(str(scratch.resolve())) for f in top["files"])
+
+    hit = mgr.suggest_files(sid, q="report")
+    assert any(f["name"] == "report.html" for f in hit["files"])
+
+    deep = mgr.suggest_files(sid, q="deep")
+    assert any(f["name"] == "deep.txt" for f in deep["files"])
+
+    inside = mgr.suggest_files(sid, q="", under=str(sub))
+    assert {f["name"] for f in inside["files"]} == {"deep.txt"}
+
+
+def test_suggest_files_excludes_primary_scratch(tmp_path):
+    """Orphan sessions whose workspace IS OpenWorker scratch must not feed @."""
+    mgr = _cowork_manager(tmp_path)
+    sid = "sessSuggestScratch"
+    engine = mgr.get_engine(sid, agent="cowork")
+    assert engine is not None
+    mgr.save(sid, engine)
+    scratch = mgr.scratch_base() / sid
+    scratch.mkdir(parents=True, exist_ok=True)
+    (scratch / "only-in-scratch.html").write_text("<h1>x</h1>", encoding="utf-8")
+    out = mgr.suggest_files(sid, q="")
+    assert out["files"] == []
+    assert out.get("roots") in (None, []) or out["roots"] == []
+
+
+def test_artifact_abs_home_deliverable_outside_roots(tmp_path, monkeypatch):
+    """Models often paste an absolute Desktop path for a file they just wrote.
+    Preview accepts home-dir deliverables with an artifact suffix even when the
+    path is outside the session roots."""
+    mgr = _cowork_manager(tmp_path)
+    repo = _repo(tmp_path)
+    sid = "sessHomeArt1"
+    engine = mgr.get_engine(sid, agent="code", workspace=str(repo))
+    assert engine is not None
+    mgr.save(sid, engine)
+
+    home = tmp_path / "fake-home"
+    desk = home / "Desktop" / "workbench"
+    desk.mkdir(parents=True)
+    report = desk / "行情报告.html"
+    report.write_text("<h1>ok</h1>", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+    assert mgr.read_artifact(sid, str(report))["ok"] is True
+    # Non-deliverable suffix under home still refused.
+    secret = home / "secret.bin"
+    secret.write_bytes(b"\x00\x01")
+    assert mgr.read_artifact(sid, str(secret))["ok"] is False
 
 
 def test_gated_session_registers_request_directory(tmp_path):

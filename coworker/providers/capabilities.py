@@ -14,10 +14,17 @@ def capabilities_for(model: str) -> ModelCapabilities:
     # like `together:zai-org/GLM-5.2`, whose names defeat the prefix heuristics below).
     # Custom user-added models fall through to the heuristics, at their own risk.
     from .matrix import entry_for
+    from ..imagegen.detect import is_image_gen_model
 
     entry = entry_for(model)
     if entry is not None:
         return entry.caps
+
+    # Dedicated text-to-image ids must not be treated as tool-calling chat models.
+    if is_image_gen_model(model):
+        return ModelCapabilities(
+            tools=False, vision=False, parallel_tool_calls=False, streaming=False, image_gen=True
+        )
 
     provider = model.split(":", 1)[0].lower() if ":" in model else ""
     name = model.split(":", 1)[-1].lower()  # strip a provider prefix if present

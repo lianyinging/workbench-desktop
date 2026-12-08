@@ -25,6 +25,8 @@ const EXACT: Record<string, string> = {
     "app.notice.mode_auto_approve_body",
   "Dangerously bypass approvals is on. Nothing will stop for you.":
     "app.notice.mode_dangerous_warning",
+  "Invalid attachment kind.": "app.notice.invalid_attachment_kind",
+  "Invalid file attachment path.": "app.notice.invalid_file_attachment_path",
 };
 
 // English MODE_LABELS → composer/app mode label keys (for "{{mode}} is on.").
@@ -50,7 +52,7 @@ function localizeModeOn(raw: string): string | null {
   const labelKey = MODE_LABEL_KEYS[eng];
   if (!labelKey) return null;
   const mode = tr(labelKey, eng);
-  return tr("app.notice.mode_on", `${mode} is on.`, { mode });
+  return tr("app.notice.mode_on", `${mode} is on`, { mode });
 }
 
 /** Localize a server/persisted notice when we know the English source string. */

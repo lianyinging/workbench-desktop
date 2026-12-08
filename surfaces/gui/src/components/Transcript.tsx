@@ -1,21 +1,33 @@
-import { useState } from "react";
+import { useRef, useState, type ReactNode, type Ref } from "react";
 import { getI18n, useTranslation } from "react-i18next";
-import type { ApprovalDecision, Item } from "../types";
+import type { ApprovalDecision, Attachment, Item } from "../types";
 import { shortArgs } from "./ApprovalCard";
 import { humanizeAsk, humanizeTool, type HumanLine } from "../humanize";
-import { Markdown } from "./Markdown";
+import { Markdown, OPEN_ARTIFACT_EVENT } from "./Markdown";
 import { TeamUpdateLine, TeamCreatedLine, foldTeamUpdates } from "./TeamUpdateLine";
-import type { MessageSource } from "../api";
+import type { ArtifactInfo, MessageSource } from "../api";
 import { ConnectorMessageCard } from "./ConnectorMessageCard";
 import { Icon } from "./Icon";
 import { UnaskedSummary, unaskedTools } from "./UnaskedSummary";
 import { TurnFooterLine, type FootersState } from "./TurnFooter";
 import { turnForAnswer, type TurnFooter as TurnFooterData } from "../obs3";
+import { fileTypeIconUrl } from "../fileIcons";
+import { parsePlainToSegments } from "../composerMentionEditor";
+
+function isOpenableFilePath(path?: string): path is string {
+  return !!path && !path.startsWith("inline:") && !path.startsWith("media:");
+}
+
+function openInAppPreview(path: string) {
+  window.dispatchEvent(new CustomEvent(OPEN_ARTIFACT_EVENT, { detail: { path } }));
+}
 
 // Long user pastes swallow the transcript (owner ask 2026-07-30): clamp past a generous
 // threshold with a more…/less… toggle. Normal typed messages never see the control; the
 // full text still drives copy (BubbleMeta) and is what the model received.
 const USER_CLAMP_CHARS = 1200;
+/** Hover preview box ≈ max-height + padding + gap — used to flip above/below. */
+const CHIP_IMAGE_PREVIEW_NEED = 240;
 
 function ClampedUserText({ text }: { text: string }) {
   const { t } = useTranslation();
@@ -31,6 +43,161 @@ function ClampedUserText({ text }: { text: string }) {
       >
         {open ? t("transcript.user_less") : t("transcript.user_more")}
       </button>
+    </>
+  );
+}
+
+/** Same pill chip as the composer `@` / attach UI — click opens in-app preview when path is known. */
+function TranscriptFileChip({ name, path, imagePreviewUrl }: { name: string; path?: string; imagePreviewUrl?: string }) {
+  // In-app preview (right-rail artifact viewer) — same path as transcript artifact chips.
+  // No hover path tip / native title — bubble chips stay quiet; open on click only.
+  const canOpen = isOpenableFilePath(path);
+  const typeIcon = fileTypeIconUrl(name);
+  const chipRef = useRef<HTMLElement | null>(null);
+  const [previewBelow, setPreviewBelow] = useState(false);
+  const placePreview = () => {
+    if (!imagePreviewUrl || !chipRef.current) return;
+    const rect = chipRef.current.getBoundingClientRect();
+    const above = rect.top;
+    const below = window.innerHeight - rect.bottom;
+    // Prefer above when it fits; otherwise flip below (or whichever side has more room).
+    setPreviewBelow(above < CHIP_IMAGE_PREVIEW_NEED && below > above);
+  };
+  const open = () => {
+    if (!isOpenableFilePath(path)) return;
+    openInAppPreview(path);
+  };
+  const className =
+    "attach-chip pill transcript-attach-chip" +
+    (canOpen ? " is-openable" : "") +
+    (previewBelow ? " preview-below" : "");
+  const preview = imagePreviewUrl ? (
+    <span className="chip-image-preview" aria-hidden>
+      <img src={imagePreviewUrl} alt="" />
+    </span>
+  ) : null;
+  const inner = (
+    <>
+      <span className="attach-lead" aria-hidden>
+        <span className="attach-ico">
+          {typeIcon ? (
+            <img src={typeIcon} alt="" className="attach-type-ico" />
+          ) : (
+            <Icon name="file" size={14} />
+          )}
+        </span>
+      </span>
+      <span className="attach-name">{name}</span>
+      {preview}
+    </>
+  );
+  if (canOpen) {
+    return (
+      <button
+        type="button"
+        ref={chipRef as Ref<HTMLButtonElement>}
+        className={className}
+        onClick={open}
+        onMouseEnter={placePreview}
+      >
+        {inner}
+      </button>
+    );
+  }
+  return (
+    <span
+      ref={chipRef as Ref<HTMLSpanElement>}
+      className={className}
+      onMouseEnter={placePreview}
+    >
+      {inner}
+    </span>
+  );
+}
+
+type UserBubbleParts = {
+  pathMentions: { name: string; path: string }[];
+  segments: ReturnType<typeof parsePlainToSegments> | null;
+  hasInlineMentions: boolean;
+  leftover: Attachment[];
+  /** True when the message is only file chips (no real prose) — skip solid bubble chrome. */
+  chipOnly: boolean;
+};
+
+function userBubbleParts(text: string, attachments?: Attachment[]): UserBubbleParts {
+  const atts = attachments || [];
+  // Match composer: every attachment can be an inline `@name` chip (path or path-less media).
+  const pathMentions = atts.map((a) => ({
+    name: a.name,
+    path: (a.path || "").trim() || `inline:${a.name}`,
+  }));
+  const segments = pathMentions.length ? parsePlainToSegments(text, pathMentions) : null;
+  const hasInlineMentions = !!segments?.some((s) => s.type === "mention");
+  const mentionedNames = new Set(
+    (segments || [])
+      .filter((s): s is { type: "mention"; attachment: { name: string; path: string } } => s.type === "mention")
+      .map((s) => s.attachment.name),
+  );
+  const leftover = atts.filter((a) => !(hasInlineMentions && mentionedNames.has(a.name)));
+  const prose = hasInlineMentions && segments
+    ? segments
+        .filter((s): s is { type: "text"; value: string } => s.type === "text")
+        .map((s) => s.value)
+        .join("")
+        .trim()
+    : text.trim();
+  const hasFileChips =
+    hasInlineMentions || leftover.some((a) => a.kind !== "image" || !a.data_url);
+  const chipOnly = !prose && hasFileChips && !leftover.some((a) => a.kind === "image" && !!a.data_url);
+  return { pathMentions, segments, hasInlineMentions, leftover, chipOnly };
+}
+
+/** User bubble body: inline `@file` chips matching the composer, plus remaining attachments. */
+function UserBubbleBody({ text, attachments }: { text: string; attachments?: Attachment[] }) {
+  const { segments, hasInlineMentions, leftover } = userBubbleParts(text, attachments);
+  const byName = new Map((attachments || []).map((a) => [a.name, a]));
+
+  let body: ReactNode = null;
+  if (hasInlineMentions && segments) {
+    // Typical @-chip messages are short; keep chips inline like the composer.
+    body = (
+      <>
+        {segments.map((seg, i) =>
+          seg.type === "mention" ? (
+            <TranscriptFileChip
+              key={`m-${i}-${seg.attachment.path}`}
+              name={seg.attachment.name}
+              path={seg.attachment.path}
+              imagePreviewUrl={
+                byName.get(seg.attachment.name)?.kind === "image"
+                  ? byName.get(seg.attachment.name)?.data_url
+                  : undefined
+              }
+            />
+          ) : (
+            <span key={`t-${i}`}>{seg.value}</span>
+          ),
+        )}
+      </>
+    );
+  } else if (text) {
+    body = <ClampedUserText text={text} />;
+  }
+
+  return (
+    <>
+      {leftover.length > 0 && (
+        <div className="bubble-attachments">
+          {leftover.map((a, i) =>
+            a.kind === "image" && a.data_url ? (
+              <img key={i} className="msg-img" src={a.data_url} alt={a.name} />
+            ) : (
+              <TranscriptFileChip key={i} name={a.name} path={a.path} />
+            ),
+          )}
+        </div>
+      )}
+      {body}
     </>
   );
 }
@@ -77,6 +244,96 @@ function BubbleMeta({ text, ts, align }: { text: string; ts?: number; align: "le
             {when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
           </span>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** WorkBuddy-style footnote under a user bubble: clock · copy / rollback / edit. */
+function UserFoot({
+  text,
+  attachments,
+  ts,
+  last,
+  onEdit,
+  onRollback,
+}: {
+  text: string;
+  attachments?: Attachment[];
+  ts?: number;
+  last?: boolean;
+  onEdit?: () => void;
+  onRollback?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState(false);
+  const when = typeof ts === "number" ? new Date(ts * 1000) : null;
+  const clock =
+    when && !Number.isNaN(when.getTime())
+      ? when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      : null;
+  const copyPayload =
+    text.trim() ||
+    (attachments || [])
+      .map((a) => a.path || a.name)
+      .filter(Boolean)
+      .join("\n");
+
+  const copy = () => {
+    if (!copyPayload) return;
+    navigator.clipboard
+      ?.writeText(copyPayload)
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1200);
+      })
+      .catch(() => {});
+  };
+
+  return (
+    <div className={"userfoot-wrap" + (last ? " last" : "")} data-testid="user-footer">
+      <div className="userfoot">
+        {clock && (
+          <span className="userfoot-time" data-testid="bubble-ts" title={when!.toLocaleString()}>
+            {clock}
+          </span>
+        )}
+        <div className="userfoot-actions">
+          <button
+            type="button"
+            className={"turnfoot-ico" + (copied ? " is-copied" : "")}
+            data-testid="bubble-copy"
+            data-tip={copied ? t("transcript.copied") : t("transcript.copy_message")}
+            aria-label={copied ? t("transcript.copied") : t("transcript.copy_message")}
+            onClick={copy}
+          >
+            <Icon name="copy" size={18} />
+          </button>
+          {onRollback && (
+            <button
+              type="button"
+              className="turnfoot-ico"
+              data-testid="user-rollback"
+              data-tip={t("transcript.rollback_message")}
+              aria-label={t("transcript.rollback_message")}
+              onClick={onRollback}
+            >
+              <Icon name="undo" size={18} />
+            </button>
+          )}
+          {onEdit && (
+            <button
+              type="button"
+              className="turnfoot-ico"
+              data-testid="user-edit"
+              data-tip={t("transcript.edit_message")}
+              aria-label={t("transcript.edit_message")}
+              onClick={onEdit}
+            >
+              <Icon name="pencil" size={18} />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -390,7 +647,8 @@ function TurnGroup({
   // line is the pulse; expanding is opt-in.
   const rows = buildRows(items);
   const tools = items.filter((it): it is ToolItem => it.kind === "tool");
-  const running = live || tools.some((t) => t.status === "…");
+  const toolBusy = tools.some((t) => t.status === "…");
+  const running = live || toolBusy;
   const [userToggle, setUserToggle] = useState<boolean | null>(null);
   const open = userToggle ?? false;
   const lastNarr = [...items].reverse().find((it): it is AssistantItem => it.kind === "assistant");
@@ -400,6 +658,13 @@ function TurnGroup({
   const declined = items.filter((it) => it.kind === "approval" && it.resolved === "deny").length;
   const hiddenTotal = tools.reduce((n, t) => n + (t.hidden || 0), 0);
   const stepsLabel = t("transcript.turn.steps_label", { count: nSteps });
+  // Live but no tool spinning: model is between steps (or hung after MCP/tool errors).
+  // Prefer "waiting for model" over a perpetual "Running N steps…" which felt stuck.
+  const headLabel = !running
+    ? stepsLabel
+    : toolBusy
+      ? t("transcript.turn.running", { label: stepsLabel })
+      : t("transcript.turn.waiting_model", { label: stepsLabel });
 
   return (
     <details className="stepgroup" open={open}>
@@ -412,7 +677,7 @@ function TurnGroup({
       >
         <Icon name="chevronDown" size={12} />
         <span>
-          <span>{running ? t("transcript.turn.running", { label: stepsLabel }) : stepsLabel}</span>
+          <span>{headLabel}</span>
           {declined > 0 && (
             <>
               {" · "}
@@ -498,6 +763,13 @@ interface Props {
   footers?: FootersState | null;
   footerSessionId?: string;
   onFooterChange?: (f: TurnFooterData) => void;
+  /** Files this conversation produced — cards above the latest answer footer. */
+  artifacts?: ArtifactInfo[];
+  onViewAllArtifacts?: () => void;
+  /** Prefill composer + rewind to this user message (WorkBuddy edit). */
+  onEditUser?: (item: Extract<Item, { kind: "user" }>, userN: number) => void;
+  /** Truncate history to before this user message (WorkBuddy rollback). */
+  onRollbackUser?: (item: Extract<Item, { kind: "user" }>, userN: number) => void;
 }
 
 // The transcript index whose notice gets the Retry button: the tail error notice, looking
@@ -557,7 +829,7 @@ function McpNotice({
 }
 
 
-export function Transcript({ items, running, streamingText, onRetry, onOpenConnectors, onUndoMemory, onAllowAnyway, onOpenAudit, onOpenSteps, footers, footerSessionId, onFooterChange }: Props) {
+export function Transcript({ items, running, streamingText, onRetry, onOpenConnectors, onUndoMemory, onAllowAnyway, onOpenAudit, onOpenSteps, footers, footerSessionId, onFooterChange, artifacts, onViewAllArtifacts, onEditUser, onRollbackUser }: Props) {
   const { t } = useTranslation();
   // §33 grouping: a turn = the maximal run of assistant/tool/resolved-approval items between
   // breakers (user, connector, notices, plan/dir requests…). Trailing assistant texts are the
@@ -623,26 +895,44 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
     if (isAnswer(b) && !isAnswer(blocks[i + 1])) answerEnds.push(i);
   });
   const footerFor = (bi: number, item: Extract<Item, { kind: "assistant" }>) => {
-    if (!footers || !footerSessionId || running && bi === answerEnds[answerEnds.length - 1]) return null;
+    if (!footers || !footerSessionId) return null;
+    // Only hide the footer for the answer still being produced. A later user message
+    // means this answer is finalized — keeping its footer visible while the next turn
+    // runs (old logic hid the last answerEnd whenever `running`, which looked like a
+    //「脚注」glitch mid-execution).
+    const userAfter = blocks.slice(bi + 1).some(
+      (b) => "item" in b && (b.item.kind === "user" || b.item.kind === "connector"),
+    );
+    if (running && bi === answerEnds[answerEnds.length - 1] && !userAfter) return null;
     const idx = answerEnds.indexOf(bi);
     if (idx < 0) return null;
     const f = turnForAnswer(footers.turns, item.ts, idx, item.mid);
     if (!f) return null;
+    // "Last" among footers the user can see: skip the in-progress answer (no footer yet).
+    const lastVisible = idx === answerEnds.length - 1 && !(running && !userAfter);
     return (
       <TurnFooterLine
         sessionId={footerSessionId}
         footer={f}
         recording={footers.recording}
-        last={idx === answerEnds.length - 1}
+        last={lastVisible}
         defaultWhere={footers.where}
         onChange={onFooterChange}
         onOpenSteps={onOpenSteps ? () => onOpenSteps(item.ts, f.turn_id) : undefined}
+        copyText={item.text}
+        ts={item.ts}
+        artifacts={lastVisible ? artifacts : undefined}
+        onViewAllArtifacts={onViewAllArtifacts}
       />
     );
   };
   // UX-060: the n-th message of yours, so the trace index can land on it before the
   // message has a server id (a live send). `data-user-n` on each user bubble.
   let userN = 0;
+  const totalUsers = blocks.reduce(
+    (n, b) => n + ("item" in b && b.item.kind === "user" ? 1 : 0),
+    0,
+  );
   return (
     <div className="transcript">
       {blocks.map((block, bi) => {
@@ -672,28 +962,43 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
             );
           case "teamcreated":
             return <TeamCreatedLine key={bi} workers={item.workers} />;
-          case "user":
+          case "user": {
+            const thisUserN = ++userN;
+            const markId = item.mid || `user-${thisUserN}-${bi}`;
+            const { chipOnly } = userBubbleParts(item.text, item.attachments);
+            const lastUser = thisUserN === totalUsers;
             return (
-              <div className="group self-end max-w-[78%] flex flex-col items-end" key={bi}
-                   id={item.mid ? `msg-${item.mid}` : undefined} data-mid={item.mid} data-user-n={++userN}>
-                <div className="bubble-user px-3.5 py-2.5 rounded-[14px_14px_4px_14px] bg-solid text-onSolid text-body leading-relaxed whitespace-pre-wrap">
-                  {item.attachments && item.attachments.length > 0 && (
-                    <div className="bubble-attachments">
-                      {item.attachments.map((a, i) =>
-                        a.kind === "image" ? (
-                          <img key={i} className="msg-img" src={a.data_url} alt={a.name} />
-                        ) : (
-                          <span key={i} className="msg-file">📄 {a.name}</span>
-                        ),
-                      )}
-                    </div>
-                  )}
-                  <ClampedUserText text={item.text} />
+              <div
+                className="group turn-user self-end max-w-[78%] flex flex-col items-end"
+                key={bi}
+                id={item.mid ? `msg-${item.mid}` : undefined}
+                data-mid={item.mid}
+                data-user-n={thisUserN}
+                data-transcript-mark={markId}
+              >
+                <div
+                  className={
+                    chipOnly
+                      ? "bubble-user bubble-user-chips text-body leading-relaxed whitespace-pre-wrap"
+                      : "bubble-user px-3.5 py-2.5 rounded-[14px_14px_4px_14px] bg-solid text-onSolid text-body leading-relaxed whitespace-pre-wrap"
+                  }
+                >
+                  <UserBubbleBody text={item.text} attachments={item.attachments} />
                 </div>
-                <BubbleMeta text={item.text} ts={item.ts} align="right" />
+                <UserFoot
+                  text={item.text}
+                  attachments={item.attachments}
+                  ts={item.ts}
+                  last={lastUser}
+                  onEdit={onEditUser ? () => onEditUser(item, thisUserN) : undefined}
+                  onRollback={
+                    onRollbackUser ? () => onRollbackUser(item, thisUserN) : undefined
+                  }
+                />
               </div>
             );
-          case "assistant":
+          }
+          case "assistant": {
             // Thinking-only item (stopped mid-reasoning): just the disclosure, no bubble.
             if (!item.text && item.reasoning)
               return (
@@ -701,15 +1006,17 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
                   <ThinkingBlock text={item.reasoning} />
                 </div>
               );
+            const markId = item.mid || `asst-${bi}`;
             return (
-              <div className="group bubble-assistant" key={bi}>
+              <div className="group bubble-assistant" key={bi} data-transcript-mark={markId} id={item.mid ? `msg-${item.mid}` : undefined}>
                 <div className="who">{t("transcript.who_assistant")}</div>
                 {item.reasoning && <ThinkingBlock text={item.reasoning} />}
                 <Markdown text={item.text} />
-                <BubbleMeta text={item.text} ts={item.ts} align="left" />
-                {footerFor(bi, item)}
+                {/* When a turn footer exists it owns copy + clock (ref: actions left / meta right). */}
+                {footerFor(bi, item) || <BubbleMeta text={item.text} ts={item.ts} align="left" />}
               </div>
             );
+          }
           case "dirreq":
             if (!item.resolved) return null;
             return (

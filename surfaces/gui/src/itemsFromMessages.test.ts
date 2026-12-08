@@ -2,7 +2,7 @@
 // counts) must surface on the replayed tool item — and only there; the
 // agent-visible content string carries no trace.
 import { describe, expect, it } from "vitest";
-import { itemsFromMessages } from "./itemsFromMessages";
+import { itemsFromMessages, userItemFromContent } from "./itemsFromMessages";
 
 describe("itemsFromMessages _display sidecar", () => {
   it("attaches hidden counts to the matching tool item", () => {
@@ -213,5 +213,69 @@ describe("itemsFromMessages outcomes", () => {
   it("effect and tier ride along with the origin", () => {
     const tool = replay({ approval_origin: "gate_tier", approval_effect: "read", approval_tier: "readonly_command" });
     expect(tool).toMatchObject({ approvalOrigin: "gate_tier", effect: "read", tier: "readonly_command" });
+  });
+});
+
+describe("userItemFromContent attachment rehydrate", () => {
+  it("turns [Attached file: …]\\npath parts back into file attachments (refresh chips)", () => {
+    const user = userItemFromContent([
+      { type: "text", text: "你看看@测试.txt 这个文件里面有什么" },
+      {
+        type: "text",
+        text: "[Attached file: 测试.txt]\n/Users/lianying/Desktop/workbench工作测试/测试.txt",
+      },
+    ]);
+    expect(user.text).toBe("你看看@测试.txt 这个文件里面有什么");
+    expect(user.attachments).toEqual([
+      {
+        kind: "file",
+        name: "测试.txt",
+        path: "/Users/lianying/Desktop/workbench工作测试/测试.txt",
+      },
+    ]);
+  });
+
+  it("rehydrates inlined text attachments without leaking the body into the bubble", () => {
+    const user = userItemFromContent([
+      { type: "text", text: "summarize @notes.txt" },
+      { type: "text", text: "[Attached file: notes.txt]\nline one\nline two" },
+    ]);
+    expect(user.text).toBe("summarize @notes.txt");
+    expect(user.attachments).toEqual([
+      { kind: "text", name: "notes.txt", text: "line one\nline two" },
+    ]);
+  });
+
+  it("still recovers image_url parts", () => {
+    const url = "data:image/png;base64,abc";
+    const user = userItemFromContent([
+      { type: "text", text: "look" },
+      { type: "image_url", image_url: { url } },
+    ]);
+    expect(user).toEqual({
+      kind: "user",
+      text: "look",
+      attachments: [{ kind: "image", name: "image", data_url: url }],
+    });
+  });
+
+  it("keeps image filename so @chip survives refresh", () => {
+    const url = "data:image/png;base64,abc";
+    const user = userItemFromContent([
+      { type: "text", text: "@霓虹渐变立方机器人.png 看一下图片内容" },
+      { type: "image_url", image_url: { url }, name: "霓虹渐变立方机器人.png" },
+    ]);
+    expect(user.attachments).toEqual([
+      { kind: "image", name: "霓虹渐变立方机器人.png", data_url: url },
+    ]);
+  });
+
+  it("recovers @filename for legacy image_url parts without name", () => {
+    const url = "data:image/png;base64,abc";
+    const user = userItemFromContent([
+      { type: "text", text: "@shot.png 看一下" },
+      { type: "image_url", image_url: { url } },
+    ]);
+    expect(user.attachments).toEqual([{ kind: "image", name: "shot.png", data_url: url }]);
   });
 });

@@ -185,6 +185,44 @@ function mcpNoticeItem(m: ConversationMessage): Item {
   };
 }
 
+/** Mirrors coworker/attachments.py `ATTACHED_TEXT_PREFIX` — must stay in sync. */
+const ATTACHED_FILE_PREFIX = "[Attached file: ";
+
+/**
+ * Reverse `build_user_content`: an attached-file text part becomes an Attachment
+ * so Transcript can rehydrate inline `@name` chips after refresh.
+ */
+function attachmentFromAttachedFilePart(raw: string): Attachment | null {
+  if (!raw.startsWith(ATTACHED_FILE_PREFIX)) return null;
+  const rest = raw.slice(ATTACHED_FILE_PREFIX.length);
+  const close = rest.indexOf("]");
+  if (close < 0) return null;
+  const name = rest.slice(0, close).trim() || "file";
+  const body = rest.slice(close + 1).replace(/^\n/, "");
+  // Path-only chip (`kind: "file"`): single-line absolute path after the marker.
+  const trimmed = body.trim();
+  if (trimmed && !body.includes("\n") && /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(trimmed)) {
+    return { kind: "file", name, path: trimmed };
+  }
+  return { kind: "text", name, text: body };
+}
+
+/** Older image_url parts had no filename — recover `@name` tokens from the typed text. */
+function recoverAnonymousImageNames(text: string, attachments: Attachment[]): Attachment[] {
+  const taken = new Set(
+    attachments.filter((a) => !(a.kind === "image" && a.name === "image")).map((a) => a.name),
+  );
+  const candidates = [...text.matchAll(/@([^\s@]+)/g)]
+    .map((m) => m[1])
+    .filter((n) => n && !taken.has(n));
+  let i = 0;
+  return attachments.map((a) => {
+    if (a.kind !== "image" || a.name !== "image") return a;
+    const name = candidates[i++];
+    return name ? { ...a, name } : a;
+  });
+}
+
 export function userItemFromContent(content: any): Extract<Item, { kind: "user" }> {
   if (typeof content === "string") return { kind: "user", text: content };
   if (!Array.isArray(content)) return { kind: "user", text: "" };
@@ -194,13 +232,43 @@ export function userItemFromContent(content: any): Extract<Item, { kind: "user" 
   for (const part of content) {
     if (!part || typeof part !== "object") continue;
     if (part.type === "text" && part.text) {
-      text.push(String(part.text));
+      const raw = String(part.text);
+      const att = attachmentFromAttachedFilePart(raw);
+      if (att) {
+        attachments.push(att);
+        continue;
+      }
+      text.push(raw);
     } else if (part.type === "image_url") {
       const url = part.image_url?.url;
       if (typeof url === "string" && url.startsWith("data:image/")) {
-        attachments.push({ kind: "image", name: "image", data_url: url });
+        const named =
+          (typeof part.name === "string" && part.name.trim()) ||
+          (typeof part.image_url?.filename === "string" && part.image_url.filename.trim()) ||
+          "image";
+        const path = typeof part.path === "string" && part.path.trim() ? part.path.trim() : undefined;
+        attachments.push({
+          kind: "image",
+          name: named,
+          data_url: url,
+          ...(path ? { path } : {}),
+        });
+      }
+    } else if (part.type === "file") {
+      // PDF part from build_user_content — keep a chip; data_url optional for replay size.
+      const name = String(part.file?.filename || "attachment.pdf");
+      const data = part.file?.file_data;
+      if (typeof data === "string" && data.startsWith("data:application/pdf")) {
+        attachments.push({ kind: "pdf", name, data_url: data });
+      } else {
+        attachments.push({ kind: "pdf", name });
       }
     }
   }
-  return { kind: "user", text: text.join("\n\n"), attachments };
+  const joined = text.join("\n\n");
+  return {
+    kind: "user",
+    text: joined,
+    attachments: recoverAnonymousImageNames(joined, attachments),
+  };
 }

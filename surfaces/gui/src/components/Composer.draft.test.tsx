@@ -1,7 +1,7 @@
 // Composer draft persistence (UX: an unsent message survives switching conversations and
 // navigating to another page/surface and back). See composerDraft.ts.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Composer } from "./Composer";
 import { loadDraft, saveDraft } from "./composerDraft";
 
@@ -18,8 +18,22 @@ const props = (extra: Partial<Parameters<typeof Composer>[0]> = {}) => ({
   ...extra,
 });
 
-const box = () => screen.getByPlaceholderText(/Ask the coworker/) as HTMLTextAreaElement;
-const type = (text: string) => fireEvent.change(box(), { target: { value: text } });
+const box = () => screen.getByRole("textbox");
+
+/** Contenteditable draft: set plain text + caret at end via editor bridge. */
+function setDraft(value: string) {
+  const el = box();
+  el.focus();
+  act(() => {
+    el.dispatchEvent(
+      new CustomEvent("composer-set-draft", { detail: { text: value }, bubbles: true }),
+    );
+  });
+}
+
+function draftText() {
+  return box().textContent || "";
+}
 
 afterEach(() => {
   cleanup();
@@ -30,27 +44,27 @@ afterEach(() => {
 describe("Composer draft persistence", () => {
   it("keeps an unsent message when switching to another conversation and back", () => {
     const { rerender } = render(<Composer {...props({ sessionId: "s1", resetKey: "s1" })} />);
-    type("write a script that copies invoices");
-    expect(box().value).toBe("write a script that copies invoices");
+    setDraft("write a script that copies invoices");
+    expect(draftText()).toBe("write a script that copies invoices");
 
     // Switch to another conversation (same mounted Composer, new resetKey).
     rerender(<Composer {...props({ sessionId: "s2", resetKey: "s2" })} />);
-    expect(box().value).toBe(""); // new conversation starts empty
+    expect(draftText()).toBe(""); // new conversation starts empty
 
     // Come back to the original one.
     rerender(<Composer {...props({ sessionId: "s1", resetKey: "s1" })} />);
-    expect(box().value).toBe("write a script that copies invoices");
+    expect(draftText()).toBe("write a script that copies invoices");
   });
 
   it("restores a draft saved to localStorage on mount (page navigation round-trip)", () => {
     // Simulate navigating away: mount, type, then unmount (localStorage gets the draft).
     const { unmount } = render(<Composer {...props({ sessionId: "s1", resetKey: "s1" })} />);
-    type("half a message for later");
+    setDraft("half a message for later");
     unmount();
 
     // Navigate back: a fresh Composer mount for the same session restores the draft.
     render(<Composer {...props({ sessionId: "s1", resetKey: "s1" })} />);
-    expect(box().value).toBe("half a message for later");
+    expect(draftText()).toBe("half a message for later");
   });
 
   it("does NOT restore a draft once the message was actually sent", () => {
@@ -58,14 +72,14 @@ describe("Composer draft persistence", () => {
     const { rerender } = render(
       <Composer {...props({ sessionId: "s1", resetKey: "s1", onSend })} />,
     );
-    type("this one gets sent");
+    setDraft("this one gets sent");
     fireEvent.keyDown(box(), { key: "Enter" });
     expect(onSend).toHaveBeenCalledWith("this one gets sent", [], undefined);
 
     // Switch away and back: nothing should be restored.
     rerender(<Composer {...props({ sessionId: "s2", resetKey: "s2" })} />);
     rerender(<Composer {...props({ sessionId: "s1", resetKey: "s1" })} />);
-    expect(box().value).toBe("");
+    expect(draftText()).toBe("");
     expect(loadDraft("s1")).toBeUndefined();
   });
 
@@ -91,10 +105,10 @@ describe("Composer draft persistence", () => {
 
   it("leaves other sessions' drafts untouched while switching", () => {
     const { rerender } = render(<Composer {...props({ sessionId: "s1", resetKey: "s1" })} />);
-    type("draft for session one");
+    setDraft("draft for session one");
     rerender(<Composer {...props({ sessionId: "s2", resetKey: "s2" })} />);
-    type("draft for session two");
+    setDraft("draft for session two");
     rerender(<Composer {...props({ sessionId: "s1", resetKey: "s1" })} />);
-    expect(box().value).toBe("draft for session one");
+    expect(draftText()).toBe("draft for session one");
   });
 });

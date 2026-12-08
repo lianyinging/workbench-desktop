@@ -81,6 +81,24 @@ export async function pickFolder(): Promise<string | null> {
   return typeof path === "string" && path ? path : null;
 }
 
+/**
+ * Native Save As (Tauri). Prefer copying an on-disk `sourcePath`; otherwise write `data` bytes.
+ * Returns the chosen path, null if cancelled / unavailable.
+ */
+export async function saveFileAs(opts: {
+  defaultName: string;
+  sourcePath?: string;
+  data?: Uint8Array;
+}): Promise<string | null> {
+  const data = opts.data ? Array.from(opts.data) : null;
+  const path = await invoke<string | null>("save_file_as", {
+    defaultName: opts.defaultName,
+    sourcePath: opts.sourcePath || null,
+    data,
+  });
+  return typeof path === "string" && path ? path : null;
+}
+
 /** The folder picker that works EVERYWHERE: Tauri's native dialog in the desktop shell, else the
  * sidecar-opened OS dialog (the sidecar is local, so the browser GUI still gets a real picker —
  * owner report 2026-07-04: "Browse" was desktop-only and the browser had paste-a-path only). */

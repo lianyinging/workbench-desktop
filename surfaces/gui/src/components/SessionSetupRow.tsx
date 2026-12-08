@@ -126,7 +126,7 @@ export function SessionSetupRow(props: Props) {
     "relative inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-ui text-muted hover:text-ink hover:bg-paper cursor-pointer select-none whitespace-nowrap";
 
   return (
-    <div className="max-w-3xl mx-auto mb-1.5 px-1 flex items-center gap-1.5" data-testid="setup-row">
+    <div className="max-w-3xl mx-auto mb-1.5 px-1 flex items-center justify-center gap-1.5" data-testid="setup-row">
       {openMenu && <div className="fixed inset-0 z-20" onClick={() => setOpenMenu(null)} />}
       {machineDialog && currentMachine && (
         <MachineFolderDialog

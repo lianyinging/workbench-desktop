@@ -33,6 +33,7 @@ import {
   setContextBar,
   setHideReasoningRunning,
   setMaxIterations,
+  setStallWatchdog,
   setOnboarded,
   setPdfSettings,
   setScratchBase,
@@ -88,6 +89,7 @@ import { CustomizationTab } from "./CustomizationTab";
 import { PersonasTab } from "./PersonasTab";
 import { SkillsTab } from "./SkillsTab";
 import { showPersonas } from "../flags";
+import { normalizeStallWatchdog } from "../stallWatchdog";
 
 // Settings, restructured (Option 2) into a full-page surface that mirrors IntegrationsView's shell:
 // a left sub-nav (Appearance · Files · Models · Personas) + centered panel, replacing the old
@@ -475,10 +477,10 @@ export function SettingsView({
   );
 
   return (
-    <main className="flex-1 min-w-0 flex bg-panel">
+    <main className="flex-1 min-w-0 min-h-0 flex bg-panel" data-testid="settings">
       {railSlot ? createPortal(nav, railSlot) : nav}
 
-      <div className="flex-1 min-w-0 overflow-y-auto hairline-scroll">
+      <div className="flex-1 min-w-0 min-h-0 overflow-y-auto hairline-scroll">
         <div className="max-w-3xl mx-auto px-7 py-6">
           {tab === "appearance" ? (
             <AppearanceSection />
@@ -1119,6 +1121,8 @@ function AppearanceSection() {
 
       <ContextBarCard />
 
+      <StallWatchdogCard />
+
       <AutoApproveCard />
 
       <FilesCard />
@@ -1564,6 +1568,132 @@ function CompactionCard({ machine }: { machine?: Machine | null }) {
       <div className={FIELD_HELP}>
         {t("settingsx.compaction.summarizer_help")}
       </div>
+    </div>
+  );
+}
+
+// Quiet-turn stall watchdog: warn → ask card → optional auto-stop (prefs.stall_watchdog).
+function StallWatchdogCard() {
+  const { t } = useTranslation();
+  const [cfg, setCfg] = useState<ReturnType<typeof normalizeStallWatchdog> | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    getSettings()
+      .then((s) => setCfg(normalizeStallWatchdog(s.stall_watchdog)))
+      .catch(() => setCfg(normalizeStallWatchdog(null)));
+  }, []);
+
+  const save = async (patch: Partial<NonNullable<typeof cfg>>) => {
+    if (!cfg) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await setStallWatchdog({ ...cfg, ...patch });
+      if (res.ok === false) {
+        setMsg(res.error || t("settings.files_save_error"));
+        return;
+      }
+      setCfg(normalizeStallWatchdog(res.stall_watchdog || { ...cfg, ...patch }));
+      setMsg(t("settings.stall_watchdog.saved"));
+    } catch {
+      setMsg(t("settings.files_save_error"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!cfg) return null;
+  return (
+    <div className={CARD + " p-4 mb-4"} data-testid="stall-watchdog-card">
+      <div className={FIELD_LABEL}>{t("settings.stall_watchdog.title")}</div>
+      <div className={FIELD_HELP}>{t("settings.stall_watchdog.help")}</div>
+      <label className="flex items-start gap-3 py-2">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          data-testid="stall-watchdog-enabled"
+          checked={cfg.enabled}
+          disabled={busy}
+          onChange={(e) => void save({ enabled: e.target.checked })}
+        />
+        <span>
+          <span className="block text-ui text-ink">{t("settings.stall_watchdog.enabled")}</span>
+          <span className="block text-meta text-muted">{t("settings.stall_watchdog.enabled_help")}</span>
+        </span>
+      </label>
+      {cfg.enabled && (
+        <div className="mt-2 flex flex-col gap-3">
+          <label className="flex items-center gap-2.5 flex-wrap">
+            <span className="text-ui text-ink min-w-[9rem]">{t("settings.stall_watchdog.warn_sec")}</span>
+            <input
+              type="number"
+              min={15}
+              max={3600}
+              step={15}
+              className="w-24 px-2 py-1.5 rounded-lg border border-line bg-paper text-ui text-ink outline-none focus:border-accent"
+              data-testid="stall-watchdog-warn"
+              value={cfg.warn_sec}
+              disabled={busy}
+              onChange={(e) => setCfg({ ...cfg, warn_sec: Number(e.target.value) || cfg.warn_sec })}
+              onBlur={() => void save({ warn_sec: cfg.warn_sec })}
+            />
+            <span className="text-meta text-muted">{t("settings.stall_watchdog.sec_unit")}</span>
+          </label>
+          <label className="flex items-center gap-2.5 flex-wrap">
+            <span className="text-ui text-ink min-w-[9rem]">{t("settings.stall_watchdog.ask_sec")}</span>
+            <input
+              type="number"
+              min={15}
+              max={3600}
+              step={30}
+              className="w-24 px-2 py-1.5 rounded-lg border border-line bg-paper text-ui text-ink outline-none focus:border-accent"
+              data-testid="stall-watchdog-ask"
+              value={cfg.ask_sec}
+              disabled={busy}
+              onChange={(e) => setCfg({ ...cfg, ask_sec: Number(e.target.value) || cfg.ask_sec })}
+              onBlur={() => void save({ ask_sec: cfg.ask_sec })}
+            />
+            <span className="text-meta text-muted">{t("settings.stall_watchdog.sec_unit")}</span>
+          </label>
+          <label className="flex items-start gap-3 py-1">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              data-testid="stall-watchdog-auto-stop"
+              checked={cfg.auto_stop}
+              disabled={busy}
+              onChange={(e) => void save({ auto_stop: e.target.checked })}
+            />
+            <span>
+              <span className="block text-ui text-ink">{t("settings.stall_watchdog.auto_stop")}</span>
+              <span className="block text-meta text-muted">{t("settings.stall_watchdog.auto_stop_help")}</span>
+            </span>
+          </label>
+          {cfg.auto_stop && (
+            <label className="flex items-center gap-2.5 flex-wrap pl-6">
+              <span className="text-ui text-ink min-w-[9rem]">{t("settings.stall_watchdog.auto_stop_sec")}</span>
+              <input
+                type="number"
+                min={15}
+                max={3600}
+                step={60}
+                className="w-24 px-2 py-1.5 rounded-lg border border-line bg-paper text-ui text-ink outline-none focus:border-accent"
+                data-testid="stall-watchdog-auto-stop-sec"
+                value={cfg.auto_stop_sec}
+                disabled={busy}
+                onChange={(e) =>
+                  setCfg({ ...cfg, auto_stop_sec: Number(e.target.value) || cfg.auto_stop_sec })
+                }
+                onBlur={() => void save({ auto_stop_sec: cfg.auto_stop_sec })}
+              />
+              <span className="text-meta text-muted">{t("settings.stall_watchdog.sec_unit")}</span>
+            </label>
+          )}
+        </div>
+      )}
+      {msg && <div className="text-ui text-muted mt-2">{msg}</div>}
     </div>
   );
 }

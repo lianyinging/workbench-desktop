@@ -56,10 +56,18 @@ def test_no_attachments_returns_plain_string():
 
 def test_image_attachment_becomes_image_url_part():
     url = _data_url(220, 30, 30)
-    content = build_user_content("what is this?", [{"kind": "image", "data_url": url}])
+    content = build_user_content(
+        "what is this?",
+        [{"kind": "image", "name": "shot.png", "data_url": url, "path": "/tmp/shot.png"}],
+    )
     assert isinstance(content, list)
     assert content[0] == {"type": "text", "text": "what is this?"}
-    assert content[1] == {"type": "image_url", "image_url": {"url": url}}
+    assert content[1] == {
+        "type": "image_url",
+        "image_url": {"url": url},
+        "name": "shot.png",
+        "path": "/tmp/shot.png",
+    }
 
 
 def test_text_attachment_is_inlined():

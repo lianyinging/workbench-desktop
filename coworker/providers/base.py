@@ -112,6 +112,8 @@ class ModelCapabilities:
     pdf: bool = False
     parallel_tool_calls: bool = True
     streaming: bool = True
+    # Text-to-image (or image-edit) model — not a chat/agent model. Used by generate_image.
+    image_gen: bool = False
 
 
 @dataclass

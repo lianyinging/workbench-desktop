@@ -33,8 +33,12 @@ import type { WorkerFilter } from "../teamRoster";
 import { Icon } from "./Icon";
 import type { SessionUsage } from "../types";
 import { Markdown, OPEN_ARTIFACT_EVENT } from "./Markdown";
+import { ImageCanvasPreview } from "./ImageCanvasPreview";
 import { localizeServerNotice } from "../localizeServerNotice";
+import { isTauri, saveFileAs } from "../tauri";
 // (ContextInfo/SessionUsage power the Context section; see RailContext.tsx.)
+
+const MAX_ARTIFACT_TABS = 8;
 
 type Panel = "context" | "progress" | "trace" | "agents" | "artifacts" | "board" | "journal" | "team" | "files";
 
@@ -200,12 +204,42 @@ export function RightRail({
   // the file explorer.
   const [rootDirs, setRootDirs] = useState<RootInfo[]>([]);
   const [journal, setJournal] = useState<JournalCase[]>([]);
-  const [selected, setSelected] = useState<ArtifactInfo | null>(null);
+  // Multi-tab artifact viewer (open several files side-by-side in the rail).
+  const [tabs, setTabs] = useState<ArtifactInfo[]>([]);
+  const [activePath, setActivePath] = useState<string | null>(null);
+  const selected = tabs.find((t) => t.path === activePath) ?? null;
   const [content, setContent] = useState<ArtifactContent | null>(null);
   const artifactListRequest = useRef(0);
   const artifactContentRequest = useRef(0);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
+
+  const openArtifactTab = (artifact: ArtifactInfo) => {
+    setTabs((prev) => {
+      if (prev.some((t) => t.path === artifact.path)) return prev;
+      const next = [...prev, artifact];
+      return next.length > MAX_ARTIFACT_TABS ? next.slice(next.length - MAX_ARTIFACT_TABS) : next;
+    });
+    setActivePath(artifact.path);
+  };
+
+  const closeArtifactTab = (path: string) => {
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => t.path === path);
+      if (idx < 0) return prev;
+      const next = prev.filter((t) => t.path !== path);
+      setActivePath((cur) => {
+        if (cur !== path) return cur;
+        return (next[Math.min(idx, next.length - 1)] ?? null)?.path ?? null;
+      });
+      return next;
+    });
+  };
+
+  const clearArtifactTabs = () => {
+    setTabs([]);
+    setActivePath(null);
+  };
 
   // Every refresh owns a monotonically increasing request id. Session switches, live refreshes,
   // and manual refreshes can overlap; only the newest response may update this rail.
@@ -245,7 +279,7 @@ export function RightRail({
     artifactListRequest.current += 1;
     artifactContentRequest.current += 1;
     setArtifacts([]);
-    setSelected(null);
+    clearArtifactTabs();
     setContent(null);
   }, [sessionId]);
 
@@ -306,7 +340,12 @@ export function RightRail({
       onPreviewChange?.(open);
     }
   }, [!!selected, !!teamView, onPreviewChange]);
-  useEffect(() => { if (teamView) { setSelected(null); setContent(null); } }, [!!teamView]);
+  useEffect(() => {
+    if (teamView) {
+      clearArtifactTabs();
+      setContent(null);
+    }
+  }, [!!teamView]);
 
   const reloadSelected = () => {
     if (!selected) return Promise.resolve();
@@ -329,13 +368,20 @@ export function RightRail({
       modified_at: 0,
     });
     const match = (list: ArtifactInfo[], path: string) =>
-      list.find((a) => a.path === path || a.path.endsWith("/" + path) || a.name === path);
+      list.find(
+        (a) =>
+          a.path === path ||
+          a.abs_path === path ||
+          a.path.endsWith("/" + path) ||
+          (a.abs_path != null && (a.abs_path.endsWith("/" + path) || a.abs_path.endsWith("\\" + path))) ||
+          a.name === path,
+      );
     const onOpen = (e: Event) => {
       const path = String((e as CustomEvent).detail?.path || "");
       if (!path) return;
       const found = match(artifacts, path);
       if (found) {
-        setSelected(found);
+        openArtifactTab(found);
         return;
       }
       // Not routed through the list request id: App unhides the rail on this same
@@ -346,10 +392,10 @@ export function RightRail({
         .then((list) => {
           if (owner !== sessionRef.current) return;
           setArtifacts(list);
-          setSelected(match(list, path) ?? minimal(path));
+          openArtifactTab(match(list, path) ?? minimal(path));
         })
         .catch(() => {
-          if (owner === sessionRef.current) setSelected(minimal(path));
+          if (owner === sessionRef.current) openArtifactTab(minimal(path));
         });
     };
     window.addEventListener(OPEN_ARTIFACT_EVENT, onOpen);
@@ -370,12 +416,15 @@ export function RightRail({
       selected ? (
         <ArtifactViewer
           sessionId={sessionId}
+          tabs={tabs}
           artifact={selected}
           content={content}
           onReload={reloadSelected}
-          onBack={() => setSelected(null)}
+          onSelectTab={setActivePath}
+          onCloseTab={closeArtifactTab}
+          onBack={clearArtifactTabs}
           onOpenEntry={(path) =>
-            setSelected({
+            openArtifactTab({
               path,
               name: path.split("/").pop() || path,
               kind: kindFromPath(path),
@@ -600,7 +649,7 @@ export function RightRail({
             ) : (
               <div className="artifact-list">
                 {artifacts.slice(0, 16).map((a) => (
-                  <button className="artifact-row" key={a.path} onClick={() => setSelected(a)}>
+                  <button className="artifact-row" key={a.path} onClick={() => openArtifactTab(a)}>
                     <span className="artifact-ico" title={a.kind}>
                       <Icon name={kindIcon(a.kind)} size={17} />
                     </span>
@@ -654,7 +703,7 @@ export function RightRail({
                     key={r.path}
                     data-testid="files-root-row"
                     onClick={() =>
-                      setSelected({
+                      openArtifactTab({
                         path: r.path,
                         abs_path: r.path,
                         name: r.label || r.path.split("/").pop() || r.path,
@@ -802,16 +851,23 @@ function sandboxHtml(html: string): string {
 
 function ArtifactViewer({
   sessionId,
+  tabs,
   artifact,
   content,
   onReload,
+  onSelectTab,
+  onCloseTab,
   onBack,
   onOpenEntry,
 }: {
   sessionId: string;
+  tabs: ArtifactInfo[];
   artifact: ArtifactInfo;
   content: ArtifactContent | null;
   onReload: () => Promise<void>;
+  onSelectTab: (path: string) => void;
+  onCloseTab: (path: string) => void;
+  /** Leave viewer mode entirely (back to artifacts list). */
   onBack: () => void;
   // Folder listings: open a child entry in the viewer (files and subfolders alike).
   onOpenEntry?: (path: string) => void;
@@ -832,6 +888,7 @@ function ArtifactViewer({
     return () => window.removeEventListener("mousedown", close);
   }, [menuOpen]);
   const isHtml = content?.kind === "html" && !content.error;
+  const isImage = content?.kind === "image" && !content.error;
   // Best viewed in a real app: spreadsheets, PDFs, and Office docs (pptx/docx can't preview inline)
   const isApp = content?.kind === "sheet" || content?.kind === "pdf" || content?.kind === "office";
   // Text-bearing kinds can copy their contents; images/PDFs/sheets have nothing textual to copy.
@@ -856,23 +913,84 @@ function ArtifactViewer({
     </button>
   );
 
+  const saveCurrent = async () => {
+    const name = artifact.name || "download.bin";
+    const abs = (artifact.abs_path || "").trim();
+    if (isTauri() && abs && (abs.startsWith("/") || /^[A-Za-z]:[\\/]/.test(abs))) {
+      await saveFileAs({ defaultName: name, sourcePath: abs });
+      return;
+    }
+    if (content?.data_url) {
+      try {
+        const res = await fetch(content.data_url);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (isTauri()) await saveFileAs({ defaultName: name, data: bytes });
+        else {
+          const a = document.createElement("a");
+          a.href = content.data_url;
+          a.download = name;
+          a.click();
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
   return (
     <div className="artifact-viewer">
+      <div className="artifact-tabs" data-testid="artifact-tabs" role="tablist">
+        {tabs.map((tab) => {
+          const active = tab.path === artifact.path;
+          return (
+            <div
+              key={tab.path}
+              className={"artifact-tab" + (active ? " is-active" : "")}
+              role="tab"
+              aria-selected={active}
+            >
+              <button
+                type="button"
+                className="artifact-tab-main"
+                title={tab.path}
+                onClick={() => onSelectTab(tab.path)}
+              >
+                <Icon name={kindIcon(tab.kind || kindFromPath(tab.path))} size={13} />
+                <span className="artifact-tab-name">{tab.name}</span>
+              </button>
+              <button
+                type="button"
+                className="artifact-tab-close"
+                aria-label={t("rail.close_tab")}
+                title={t("rail.close_tab")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(tab.path);
+                }}
+              >
+                <Icon name="x" size={11} />
+              </button>
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          className="artifact-tab-back"
+          data-testid="artifact-crumb-back"
+          onClick={onBack}
+          title={t("rail.back_to", { name: crumbRoot })}
+        >
+          {crumbRoot}
+        </button>
+      </div>
       <div className="artifact-head">
         <div className="artifact-heading">
           <div className="artifact-title">
-            <button
-              className="artifact-crumb-link"
-              data-testid="artifact-crumb-back"
-              onClick={onBack}
-              title={t("rail.back_to", { name: crumbRoot })}
-            >
-              {crumbRoot}
-            </button>
-            <span className="artifact-sep">/</span>
-            <span>{artifact.name}</span>
+            <span title={artifact.path}>{artifact.name}</span>
           </div>
-          <div className="artifact-path">{artifact.path}</div>
+          <div className="artifact-path" title={artifact.abs_path || artifact.path}>
+            {artifact.path}
+          </div>
         </div>
         <div className="rail-actions">
           <StretchButton className="artifact-icon-btn" labels={{ stretch: t("rail.stretch"), unstretch: t("rail.unstretch") }} />
@@ -913,32 +1031,49 @@ function ArtifactViewer({
                   item("artifact-open-browser", "panelOpen", t("rail.open_in_browser"), () =>
                     revealArtifact(sessionId, artifact.path, "open"),
                   )}
-                {isApp &&
+                {(isApp || isImage) &&
                   item("artifact-open-app", "panelOpen", t("rail.open_in_default"), () =>
                     revealArtifact(sessionId, artifact.path, "open"),
                   )}
                 {item("artifact-reveal", "folder", t("rail.reveal_in_finder"), () =>
                   revealArtifact(sessionId, artifact.path, "reveal"),
                 )}
+                {(isImage || !!content?.data_url || !!artifact.abs_path) &&
+                  item("artifact-save-as", "save", t("transcript.image_menu.save_as"), () => {
+                    void saveCurrent();
+                  })}
               </div>
             )}
           </div>
           <button
             className="artifact-icon-btn"
             data-testid="artifact-close"
-            onClick={onBack}
-            aria-label={t("rail.close_viewer")}
-            title={t("rail.close")}
+            onClick={() => onCloseTab(artifact.path)}
+            aria-label={t("rail.close_tab")}
+            title={t("rail.close_tab")}
           >
             <Icon name="x" size={16} />
           </button>
         </div>
       </div>
-      <div className="artifact-preview">
+      <div className={"artifact-preview" + (isImage ? " is-image" : "")}>
         {!content ? (
           <div className="rail-muted">{t("rail.loading")}</div>
         ) : content.error ? (
-          <div className="rail-error">{localizeServerNotice(content.error)}</div>
+          <div className="artifact-open-prompt">
+            <div className="rail-error">{localizeServerNotice(content.error)}</div>
+            {/^[~/]|^[A-Za-z]:[\\/]/.test(artifact.path) && (
+              <button
+                className="btn sm"
+                data-testid="artifact-open-escaped"
+                onClick={() => revealArtifact(sessionId, artifact.path, "open")}
+              >
+                {/\.html?$/i.test(artifact.name)
+                  ? t("rail.open_in_browser")
+                  : t("rail.open_in_default")}
+              </button>
+            )}
+          </div>
         ) : content.kind === "html" ? (
           <iframe
             key={`${artifact.path}-${reloadKey}`}
@@ -952,7 +1087,7 @@ function ArtifactViewer({
             <Markdown text={content.content || ""} />
           </div>
         ) : content.kind === "image" ? (
-          <img className="artifact-image" src={content.data_url} />
+          <ImageCanvasPreview src={content.data_url || ""} absPath={artifact.abs_path} />
         ) : content.kind === "pdf" ? (
           <PdfViewer dataUrl={content.data_url || ""} />
         ) : content.kind === "csv" ? (
