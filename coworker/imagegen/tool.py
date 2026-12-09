@@ -22,8 +22,8 @@ _SCHEMA = {
             "Use this when the user asks to draw, illustrate, or generate a picture. "
             "Write a rich, concrete prompt yourself (subject, style, lighting, composition) "
             "rather than passing a vague one-liner. "
-            "On success, cite the file with a markdown link [Title](artifact:relative/path) "
-            "so the user can open it. "
+            "The file is saved under the session scratch (Artifacts panel), not the project "
+            "workspace. On success, cite it with [Title](artifact:relative/path). "
             "If no image model is configured, tell the user to add one under Models & Keys "
             "(do not pretend you painted the image)."
         ),
@@ -40,7 +40,10 @@ _SCHEMA = {
                 },
                 "filename": {
                     "type": "string",
-                    "description": "Optional relative path under the workspace (default generated/…). Must end in .png/.jpg/.webp.",
+                    "description": (
+                        "Optional relative path under the session scratch / Artifacts folder "
+                        "(default generated/…). Must end in .png/.jpg/.webp."
+                    ),
                 },
             },
             "required": ["prompt"],
@@ -54,8 +57,15 @@ def make_generate_image_tool(
     secrets: Any,
     workspace: Path,
     resolve_model: Callable[[], Optional[str]],
+    artifact_root: Optional[Path] = None,
 ) -> Callable[..., Any]:
-    """Build `generate_image`. `resolve_model` returns the full id to use, or None."""
+    """Build `generate_image`. `resolve_model` returns the full id to use, or None.
+
+    Files land under `artifact_root` when set (session scratch), else `workspace`.
+    That keeps deliverables in the Artifacts panel for folder-gated sessions whose
+    workspace is a real project tree.
+    """
+    out_root = Path(artifact_root or workspace).expanduser().resolve()
 
     def generate_image(
         prompt: str,
@@ -97,11 +107,11 @@ def make_generate_image_tool(
             return {"error": f"{exc.__class__.__name__}: {exc}", "model": model}
 
         rel = _safe_relpath(filename) or _default_relpath(mime)
-        dest = (workspace / rel).resolve()
+        dest = (out_root / rel).resolve()
         try:
-            dest.relative_to(workspace.resolve())
+            dest.relative_to(out_root)
         except ValueError:
-            return {"error": "filename escapes the workspace"}
+            return {"error": "filename escapes the artifacts folder"}
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         return {

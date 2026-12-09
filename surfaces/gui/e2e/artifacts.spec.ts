@@ -92,16 +92,16 @@ test("Show sidebar sticks while the artifact viewer is open", async ({ page }) =
   await expect(page.getByTestId("artifact-frame")).toBeVisible();
 });
 
-test("viewer breadcrumb goes back and ✕ closes (UX-038)", async ({ page }) => {
+test("viewer + opens session panel tab; closing file exits (UX-038)", async ({ page }) => {
   await openReport(page);
-  // The breadcrumb parent is the back action — returns to the rail sections.
-  await page.getByTestId("artifact-crumb-back").click();
-  await expect(page.getByTestId("rail-toggle-artifacts")).toBeVisible();
+  await page.getByTestId("artifact-tab-add").click();
+  await expect(page.getByTestId("artifact-rail-panel")).toBeVisible();
+  await expect(page.getByTestId("artifact-panel-tab")).toBeVisible();
 
-  // Reopen (the section is still expanded from openReport), then ✕ closes the same way.
-  await page.locator(".artifact-row", { hasText: "security-review.html" }).click();
+  // Back to the file tab, then close it → leave wide viewer (do not keep session panel).
+  await page.getByRole("tab", { name: /security-review\.html/i }).click();
   await expect(page.getByTestId("artifact-frame")).toBeVisible();
-  await page.getByTestId("artifact-close").click();
+  await page.locator(".artifact-tab.is-active .artifact-tab-close").click();
   await expect(page.getByTestId("rail-toggle-artifacts")).toBeVisible();
 });
 

@@ -57,12 +57,20 @@ describe("environment block", () => {
     expect(screen.getByTestId("rail-env-sandbox").textContent).toContain("openshell");
   });
 
-  it("falls back to this machine + temporary folder, and hides a sandbox that is off", () => {
+  it("omits the default local + temp glance (no signal) and hides a sandbox that is off", () => {
     render(<RightRail {...baseProps} scratchPrimary sandbox={{ state: "off" } as any} />);
-    const env = screen.getByTestId("rail-env");
-    expect(env.textContent).toContain("This machine");
-    expect(env.textContent).toContain("Temporary folder");
+    expect(screen.queryByTestId("rail-env")).toBeNull();
     expect(screen.queryByTestId("rail-env-sandbox")).toBeNull();
+  });
+
+  it("still shows a real workspace folder without inventing a machine row", () => {
+    render(
+      <RightRail {...baseProps} workspace="/Users/x/code/openworker" branch="main" />,
+    );
+    const env = screen.getByTestId("rail-env");
+    expect(env.textContent).toContain("openworker");
+    expect(env.textContent).toContain("main");
+    expect(env.textContent).not.toContain("This machine");
   });
 });
 

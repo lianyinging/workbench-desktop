@@ -47,7 +47,7 @@ export function StretchButton({ className, labels }: { className: string; labels
       data-testid="rail-stretch"
       aria-pressed={ctx.stretched}
       aria-label={ctx.stretched ? labels.unstretch : labels.stretch}
-      title={ctx.stretched ? labels.unstretch : labels.stretch}
+      data-tip={ctx.stretched ? labels.unstretch : labels.stretch}
       onClick={ctx.toggle}
     >
       <Icon name={ctx.stretched ? "unstretch" : "stretch"} size={14} />

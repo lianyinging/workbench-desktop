@@ -103,6 +103,39 @@ def test_generate_image_tool_writes_file(tmp_path: Path, monkeypatch: pytest.Mon
     assert "artifact:generated/sky.png" in out["hint"]
 
 
+def test_generate_image_tool_writes_to_artifact_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Folder-gated sessions: workspace ≠ scratch; images must land in scratch."""
+    workspace = tmp_path / "repo"
+    scratch = tmp_path / "scratch"
+    workspace.mkdir()
+    scratch.mkdir()
+    png = b"\x89PNG\r\n\x1a\n" + b"scratch-img"
+
+    monkeypatch.setattr(
+        "coworker.imagegen.tool.generate_image_bytes",
+        lambda **kwargs: (png, "image/png"),
+    )
+    monkeypatch.setattr(
+        "coworker.imagegen.tool.provider_creds_for_model",
+        lambda model, secrets: ("qwen", "sk", "https://example.com/v1"),
+    )
+
+    tool = make_generate_image_tool(
+        secrets=None,
+        workspace=workspace,
+        resolve_model=lambda: "qwen:qwen-image-3.0",
+        artifact_root=scratch,
+    )
+    out = tool(prompt="diving cat", filename="generated/diving_cat.png")
+    assert out.get("ok") is True
+    assert out["path"] == "generated/diving_cat.png"
+    assert (scratch / "generated/diving_cat.png").read_bytes() == png
+    assert not (workspace / "generated/diving_cat.png").exists()
+    assert "artifact:generated/diving_cat.png" in out["hint"]
+
+
 def test_generate_image_tool_requires_model(tmp_path: Path) -> None:
     tool = make_generate_image_tool(
         secrets=None,

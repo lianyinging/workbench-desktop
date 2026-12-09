@@ -9,11 +9,13 @@ import { initI18n } from "./i18n";
 import { startAdminPresence } from "./adminPresence";
 import { loadIndustryAppsCatalog } from "./industry-apps";
 import { loadCoworkersCatalog } from "./coworkers-catalog";
+import { hydratePaneWidths } from "./paneWidths";
 import "./tailwind.css";
 import "./styles.css";
 
 initTheme();
 initTextSize();
+hydratePaneWidths();
 // Platform hook for CSS (html[data-platform="windows"] scrollbar styling etc.).
 document.documentElement.dataset.platform = platformOS();
 // Report online presence to the OPC admin backend (register + 30s heartbeat).

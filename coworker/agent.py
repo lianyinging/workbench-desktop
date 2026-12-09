@@ -452,12 +452,19 @@ def build_engine(
         registry.register(make_web_search_tool(secrets))
         registry.register(make_web_fetch_tool(secrets))
     # Text-to-image: chat model drafts the prompt, this tool calls a configured image model.
+    # Prefer the session scratch so images show in Artifacts (list_artifacts scans scratch
+    # only — writing into a folder-gated workspace left the panel empty).
     if ws is not None and image_model_resolver is not None:
+        scratch_root = next(
+            (r.path for r in root_list if r.label == "scratch"),
+            None,
+        )
         registry.register(
             make_generate_image_tool(
                 secrets=secrets,
                 workspace=ws,
                 resolve_model=image_model_resolver,
+                artifact_root=scratch_root or ws,
             )
         )
     # ask_user: the universal human-in-the-loop Q&A primitive (every agent; engine-intercepted).

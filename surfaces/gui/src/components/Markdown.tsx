@@ -226,6 +226,12 @@ async function bytesFromUrl(url: string): Promise<Uint8Array | null> {
 
 type CtxPos = { x: number; y: number };
 
+function isDurablePreviewUrl(url: string | null | undefined): boolean {
+  // data: URLs from readArtifact are reliable in the webview. asset:/file: via
+  // convertFileSrc often 404 outside Tauri asset scope (broken "?" icon).
+  return !!url && url.startsWith("data:");
+}
+
 function ImageArtifactCard({
   decodedPath,
   label,
@@ -236,7 +242,7 @@ function ImageArtifactCard({
   const { t } = useTranslation();
   useSyncExternalStore(subscribePathHints, pathHintsSnapshot, pathHintsSnapshot);
   const [previewUrl, setPreviewUrl] = useState<string | null>(
-    () => resolveImagePreviewUrl(decodedPath) || getCachedImagePreview(decodedPath),
+    () => getCachedImagePreview(decodedPath) || resolveImagePreviewUrl(decodedPath),
   );
   const [menu, setMenu] = useState<CtxPos | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -244,22 +250,9 @@ function ImageArtifactCard({
   const absPath = resolveAbsPath(decodedPath) || (/^(?:\/|[A-Za-z]:[\\/])/.test(decodedPath) ? decodedPath : "");
   const copyTarget = absPath || decodedPath;
 
-  useEffect(() => {
-    const local = resolveImagePreviewUrl(decodedPath);
-    if (local) {
-      setCachedImagePreview(decodedPath, local);
-      setPreviewUrl(local);
-      return;
-    }
-    const cached = getCachedImagePreview(decodedPath);
-    if (cached) {
-      setPreviewUrl(cached);
-      return;
-    }
+  const fetchPreviewViaApi = () => {
     const sid = artifactPreviewSessionId;
-    if (!sid) return;
-    const gen = ++loadGen.current;
-    let cancelled = false;
+    if (!sid) return Promise.resolve(null as string | null);
     const key = previewCacheKey(sid, decodedPath);
     let pending = imagePreviewInflight.get(key);
     if (!pending) {
@@ -275,7 +268,24 @@ function ImageArtifactCard({
         });
       imagePreviewInflight.set(key, pending);
     }
-    void pending.then((url) => {
+    return pending;
+  };
+
+  useEffect(() => {
+    const cached = getCachedImagePreview(decodedPath);
+    if (isDurablePreviewUrl(cached)) {
+      setPreviewUrl(cached);
+      return;
+    }
+    // Optimistic local URL for fast paint — if it fails, onError falls back to API.
+    const local = resolveImagePreviewUrl(decodedPath);
+    if (local) setPreviewUrl(local);
+    else setPreviewUrl(null);
+
+    const gen = ++loadGen.current;
+    let cancelled = false;
+    // Always fetch a durable data: URL so chips work when asset/file protocol is blocked.
+    void fetchPreviewViaApi().then((url) => {
       if (cancelled || gen !== loadGen.current || !url) return;
       setPreviewUrl(url);
     });
@@ -283,6 +293,20 @@ function ImageArtifactCard({
       cancelled = true;
     };
   }, [decodedPath, pathHintsVersion]);
+
+  const onPreviewError = () => {
+    const cached = getCachedImagePreview(decodedPath);
+    if (isDurablePreviewUrl(cached)) {
+      setPreviewUrl(cached);
+      return;
+    }
+    setPreviewUrl(null);
+    const gen = ++loadGen.current;
+    void fetchPreviewViaApi().then((url) => {
+      if (gen !== loadGen.current || !url) return;
+      setPreviewUrl(url);
+    });
+  };
 
   useEffect(() => {
     if (!menu) return;
@@ -435,7 +459,7 @@ function ImageArtifactCard({
         <button type="button" className="art-image-hit" onClick={openViewer}>
           <span className={"art-image-thumb" + (previewUrl ? " has-src" : "")} aria-hidden>
             {previewUrl ? (
-              <img src={previewUrl} alt="" />
+              <img src={previewUrl} alt="" onError={onPreviewError} />
             ) : (
               <span className="art-image-thumb-ph">
                 <Icon name="image" size={22} />

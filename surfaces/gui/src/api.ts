@@ -571,6 +571,8 @@ export interface ArtifactInfo {
   // Which rail surface opened it — drives the viewer's breadcrumb ("Artifacts" vs
   // "Files"). Absent = artifacts (UX-037).
   origin?: "artifacts" | "files";
+  // Folder browser ceiling (Files root path). Up-navigation stops here.
+  browseRoot?: string;
 }
 
 export interface ArtifactContent {

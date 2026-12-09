@@ -23,6 +23,7 @@ import {
   getSessionModelSettings,
   getSettings,
   inspectPdf,
+  readArtifact,
   sessionSkills,
   setSessionModelSettings,
   suggestFiles,
@@ -112,19 +113,39 @@ const chipKey = (a: Attachment) => {
   const p = (a.path || "").trim();
   return p || `media:${attKey(a)}`;
 };
-/** Hover preview src for image chips in the draft (data URL or Tauri file src). */
-const imagePreviewUrlFor = (a: Attachment): string | undefined => {
-  if (a.data_url && (a.kind === "image" || isImagePath(a.name))) return a.data_url;
+/**
+ * Hover preview for image chips — durable `data:` URLs only.
+ * Tauri `convertFileSrc` / `file:` often 404 outside asset scope (broken "?" icon);
+ * Markdown image chips already learned this — see `isDurablePreviewUrl`.
+ */
+const imagePreviewUrlFor = (
+  a: Attachment,
+  pathPreviewCache?: Map<string, string>,
+): string | undefined => {
+  if (a.data_url && (a.kind === "image" || isImagePath(a.name) || isImagePath(a.path || ""))) {
+    return a.data_url;
+  }
   const path = (a.path || "").trim();
-  if (!path || (!isImagePath(path) && !isImagePath(a.name))) return undefined;
-  if (!(path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path))) return undefined;
-  const convert = (globalThis as { __TAURI__?: { core?: { convertFileSrc?: (p: string) => string } } })
-    .__TAURI__?.core?.convertFileSrc;
-  if (typeof convert === "function") return convert(path);
-  return path.startsWith("/")
-    ? `file://${encodeURI(path)}`
-    : `file:///${encodeURI(path.replace(/\\/g, "/"))}`;
+  if (!path || path.startsWith("media:")) return undefined;
+  if (!isImagePath(path) && !isImagePath(a.name)) return undefined;
+  return pathPreviewCache?.get(path);
 };
+
+/** Load a path image into a data URL for composer chip hover (session API, then file fetch). */
+async function loadChipImagePreview(sessionId: string | undefined, path: string): Promise<string | null> {
+  const trimmed = path.trim();
+  if (!trimmed) return null;
+  if (sessionId) {
+    try {
+      const content = await readArtifact(sessionId, trimmed);
+      if (content?.data_url?.startsWith("data:")) return content.data_url;
+    } catch {
+      /* fall through */
+    }
+  }
+  const att = await attachmentFromImagePath(trimmed);
+  return att?.kind === "image" && att.data_url?.startsWith("data:") ? att.data_url : null;
+}
 const mergeAttachments = (cur: Attachment[], add: Attachment[]): Attachment[] => {
   const seen = new Set(cur.map(attKey));
   return [...cur, ...add.filter((a) => !seen.has(attKey(a)))].slice(0, 8);
@@ -243,6 +264,13 @@ export function Composer(props: Props) {
   const { t } = useTranslation();
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  /** Path → data: URL for `@file` image chips that were attached path-only (no inline bytes). */
+  const [chipImagePreviewByPath, setChipImagePreviewByPath] = useState<Map<string, string>>(
+    () => new Map(),
+  );
+  const chipImagePreviewByPathRef = useRef(chipImagePreviewByPath);
+  chipImagePreviewByPathRef.current = chipImagePreviewByPath;
+  const chipPreviewInflight = useRef(new Set<string>());
   // "/" force-run (SKILLS-SPEC §4.1 #3). The popup derives from the draft: it is open while
   // the text is a bare "/query" (no whitespace yet) and no skill is picked. Selecting a row
   // inserts "/name " INLINE in the box (Claude-Code style — the slash text IS the state);
@@ -291,6 +319,51 @@ export function Composer(props: Props) {
     mentionDraftRef.current?.focus();
   };
 
+  // Path-only image `@` chips: fetch durable data: previews (convertFileSrc is unreliable).
+  useEffect(() => {
+    for (const a of attachments) {
+      const path = (a.path || "").trim();
+      if (!path || path.startsWith("media:")) continue;
+      if (!isImagePath(path) && !isImagePath(a.name)) continue;
+      if (a.data_url?.startsWith("data:")) continue;
+      if (chipImagePreviewByPathRef.current.has(path) || chipPreviewInflight.current.has(path)) {
+        continue;
+      }
+      chipPreviewInflight.current.add(path);
+      void loadChipImagePreview(props.sessionId, path)
+        .then((url) => {
+          if (!url) return;
+          setChipImagePreviewByPath((prev) => {
+            if (prev.get(path) === url) return prev;
+            const next = new Map(prev);
+            next.set(path, url);
+            return next;
+          });
+        })
+        .finally(() => {
+          chipPreviewInflight.current.delete(path);
+        });
+    }
+  }, [attachments, props.sessionId]);
+
+  // Drop preview cache entries for chips that left the draft.
+  useEffect(() => {
+    const live = new Set(
+      attachments
+        .map((a) => (a.path || "").trim())
+        .filter((p) => p && !p.startsWith("media:")),
+    );
+    setChipImagePreviewByPath((prev) => {
+      let changed = false;
+      const next = new Map<string, string>();
+      for (const [k, v] of prev) {
+        if (live.has(k)) next.set(k, v);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [attachments]);
+
   // Every attachment is an inline chip in the contenteditable (same line box as the caret).
   // Path-less media use a synthetic `media:…` chipKey so they never sit in an external pill row.
   // Memoize: a fresh array every render re-triggers the mention editor layout effect.
@@ -299,9 +372,9 @@ export function Composer(props: Props) {
       attachments.map((a) => ({
         name: a.name,
         path: chipKey(a),
-        imagePreviewUrl: imagePreviewUrlFor(a),
+        imagePreviewUrl: imagePreviewUrlFor(a, chipImagePreviewByPath),
       })),
-    [attachments],
+    [attachments, chipImagePreviewByPath],
   );
 
   // `@` picker — only for a fresh `@query`. Chips already in the draft are done
@@ -600,7 +673,7 @@ export function Composer(props: Props) {
     const mentions = add.map((a) => ({
       name: a.name,
       path: chipKey(a),
-      imagePreviewUrl: imagePreviewUrlFor(a),
+      imagePreviewUrl: imagePreviewUrlFor(a, chipImagePreviewByPath),
     }));
     // In-place DOM insert — avoids innerHTML rebuild stutter on rapid paste/delete.
     // insertMentions focuses and restores caret; do not focus() again (that parks caret at 0).

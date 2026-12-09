@@ -43,6 +43,7 @@ export type IconName =
   | "chevronRight"
   | "chevronDown"
   | "moreHorizontal"
+  | "moreHorizontalCircle"
   | "pin"
   | "archive"
   | "trash"
@@ -469,6 +470,16 @@ export function Icon({
           <circle cx="6.5" cy="12" r="1.2" fill="currentColor" stroke="none" />
           <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
           <circle cx="17.5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "moreHorizontalCircle":
+      // Ellipsis inside a ring — overflow / more-actions affordance.
+      return (
+        <svg {...s}>
+          <circle cx="12" cy="12" r="9" />
+          <circle cx="8" cy="12" r="1.15" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="12" r="1.15" fill="currentColor" stroke="none" />
+          <circle cx="16" cy="12" r="1.15" fill="currentColor" stroke="none" />
         </svg>
       );
     case "pin":

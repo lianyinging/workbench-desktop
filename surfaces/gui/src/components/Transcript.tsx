@@ -13,6 +13,7 @@ import { TurnFooterLine, type FootersState } from "./TurnFooter";
 import { turnForAnswer, type TurnFooter as TurnFooterData } from "../obs3";
 import { fileTypeIconUrl } from "../fileIcons";
 import { parsePlainToSegments } from "../composerMentionEditor";
+import { formatMessageTime } from "../formatMessageTime";
 
 function isOpenableFilePath(path?: string): path is string {
   return !!path && !path.startsWith("inline:") && !path.startsWith("media:");
@@ -239,9 +240,9 @@ function BubbleMeta({ text, ts, align }: { text: string; ts?: number; align: "le
         >
           {copied ? t("transcript.copied") : <Icon name="copy" size={11} />}
         </button>
-        {when && (
+        {typeof ts === "number" && when && !Number.isNaN(when.getTime()) && (
           <span data-testid="bubble-ts" title={when.toLocaleString()}>
-            {when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+            {formatMessageTime(ts, { locale: getI18n().language })}
           </span>
         )}
       </div>
@@ -269,8 +270,8 @@ function UserFoot({
   const [copied, setCopied] = useState(false);
   const when = typeof ts === "number" ? new Date(ts * 1000) : null;
   const clock =
-    when && !Number.isNaN(when.getTime())
-      ? when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    typeof ts === "number" && when && !Number.isNaN(when.getTime())
+      ? formatMessageTime(ts, { locale: getI18n().language })
       : null;
   const copyPayload =
     text.trim() ||
@@ -1063,10 +1064,17 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
               );
             }
             return (
-              <div className={"notice " + (item.tone === "warn" ? "warn" : "")} key={bi}>
-                {item.text}
+              <div
+                className={
+                  "notice notice-line" +
+                  (item.tone === "warn" ? " warn" : item.tone === "info" ? " info" : "")
+                }
+                key={bi}
+                role="status"
+              >
+                <span className="notice-chip">{item.text}</span>
                 {item.retriable && !running && onRetry && block.i === retryAnchor(items) && (
-                  <button className="btn ml-2" data-testid="notice-retry" onClick={onRetry}>
+                  <button className="btn" data-testid="notice-retry" onClick={onRetry}>
                     {t("transcript.retry")}
                   </button>
                 )}

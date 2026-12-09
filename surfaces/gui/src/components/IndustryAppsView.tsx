@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   IconBolt,
   IconSearch,
+  IconStar,
   IconTableShortcut,
 } from "@tabler/icons-react";
 import { beginWindowDrag, WINDOW_DRAG_CLASS } from "../windowDrag";
@@ -10,11 +11,14 @@ import { Icon } from "./Icon";
 import {
   EmbedHost,
   INDUSTRY_APPS_CHANGED,
+  INDUSTRY_APPS_MINE_CHANGED,
   PluginHost,
   industryAppLabel,
   industryAppSub,
   listIndustryApps,
+  listMineAppIds,
   loadIndustryAppsCatalog,
+  toggleMineApp,
   type IndustryAppCategory,
   type IndustryAppManifest,
 } from "../industry-apps";
@@ -50,14 +54,23 @@ export function IndustryAppsView({
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [cat, setCat] = useState<CatId>("all");
+  const [showMine, setShowMine] = useState(false);
   const [active, setActive] = useState<IndustryAppManifest | null>(null);
   const [rev, setRev] = useState(0);
+  const [mineRev, setMineRev] = useState(0);
   const apps = useMemo(() => listIndustryApps(), [rev]);
+  const mineIds = useMemo(() => new Set(listMineAppIds()), [mineRev]);
 
   useEffect(() => {
     const onChange = () => setRev((n) => n + 1);
     window.addEventListener(INDUSTRY_APPS_CHANGED, onChange);
     return () => window.removeEventListener(INDUSTRY_APPS_CHANGED, onChange);
+  }, []);
+
+  useEffect(() => {
+    const onMine = () => setMineRev((n) => n + 1);
+    window.addEventListener(INDUSTRY_APPS_MINE_CHANGED, onMine);
+    return () => window.removeEventListener(INDUSTRY_APPS_MINE_CHANGED, onMine);
   }, []);
 
   // Every time this page opens (mount), and after desktop login/logout, re-fetch entitlements.
@@ -76,12 +89,13 @@ export function IndustryAppsView({
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return apps.filter((app) => {
+      if (showMine && !mineIds.has(app.id)) return false;
       if (cat !== "all" && app.category !== cat) return false;
       if (!q) return true;
       const hay = `${industryAppLabel(app, t)} ${industryAppSub(app, t)} ${app.id}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [apps, query, cat, t]);
+  }, [apps, query, cat, showMine, mineIds, t]);
 
   if (active) {
     const title = industryAppLabel(active, t);
@@ -91,7 +105,8 @@ export function IndustryAppsView({
     return <EmbedHost app={active} title={title} onBack={() => setActive(null)} />;
   }
 
-  const listChromeInner = navCollapsed ? "px-4 max-w-none" : "px-7 max-w-5xl";
+  /* Full-width chrome like coworker kit — max-w would leave a right gutter and pull search/mine inward. */
+  const listChromeInner = navCollapsed ? "px-4" : "px-6";
 
   return (
     <main className="flex-1 min-w-0 min-h-0 flex flex-col bg-panel" data-testid="industry-apps">
@@ -130,22 +145,45 @@ export function IndustryAppsView({
                 {t("industry_apps.title")}
               </div>
             </div>
-            <label className="relative flex items-center">
-              <IconSearch size={16} stroke={1.7} className="absolute left-2.5 text-faint pointer-events-none" />
-              <input
-                className="h-8 w-[220px] pl-8 pr-3 rounded-full border border-line bg-panel text-body text-ink placeholder:text-placeholder outline-none focus:border-lineStrong"
-                placeholder={t("industry_apps.search_placeholder")}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                data-testid="industry-apps-search"
-              />
-            </label>
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              <label className="relative flex items-center">
+                <IconSearch size={16} stroke={1.7} className="absolute left-2.5 text-faint pointer-events-none" />
+                <input
+                  className="h-8 w-[220px] pl-8 pr-3 rounded-full border border-line bg-panel text-body text-ink placeholder:text-placeholder outline-none focus:border-lineStrong"
+                  placeholder={t("industry_apps.search_placeholder")}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  data-testid="industry-apps-search"
+                  onPointerDown={(e) => e.stopPropagation()}
+                />
+              </label>
+              <button
+                type="button"
+                className={
+                  "h-8 inline-flex items-center gap-1.5 px-3.5 rounded-full border border-line bg-panel text-body text-ink hover:bg-paper " +
+                  (showMine ? "border-lineStrong bg-chromeHover font-medium" : "")
+                }
+                data-testid="industry-apps-mine"
+                aria-pressed={showMine}
+                onClick={() => setShowMine((v) => !v)}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <IconStar
+                  size={15}
+                  stroke={1.8}
+                  className={showMine ? "text-warnInk" : undefined}
+                  fill={showMine ? "currentColor" : "none"}
+                  aria-hidden
+                />
+                {t("industry_apps.mine")}
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
       <div className="flex-1 min-h-0 min-w-0 overflow-y-auto hairline-scroll">
-        <div className="max-w-5xl px-7 pt-4 pb-5">
+        <div className={`${listChromeInner} pt-4 pb-5`}>
           <div className="flex flex-wrap gap-1.5 mb-4">
             {CATS.map((id) => (
               <button
@@ -166,7 +204,9 @@ export function IndustryAppsView({
 
           {visible.length === 0 ? (
             <div className="rounded-xl2 border border-line bg-panel px-5 py-10 text-center text-muted text-ui">
-              {t("industry_apps.empty")}
+              {showMine && mineIds.size === 0
+                ? t("industry_apps.empty_mine")
+                : t("industry_apps.empty")}
             </div>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2" data-testid="industry-apps-grid">
@@ -175,6 +215,7 @@ export function IndustryAppsView({
                 const pluginMissing = app.mode === "plugin" && app.available === false;
                 const noAccess = app.accessible === false;
                 const locked = pluginMissing || noAccess;
+                const mined = mineIds.has(app.id);
                 const lockTip = pluginMissing
                   ? t("industry_apps.unavailable")
                   : noAccess
@@ -209,7 +250,18 @@ export function IndustryAppsView({
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="text-body font-semibold text-ink truncate">{title}</div>
+                        <div className="text-body font-semibold text-ink truncate flex items-center gap-1.5">
+                          {title}
+                          {mined ? (
+                            <IconStar
+                              size={14}
+                              stroke={1.7}
+                              className="text-warnInk shrink-0"
+                              fill="currentColor"
+                              aria-label={t("industry_apps.mine")}
+                            />
+                          ) : null}
+                        </div>
                       </div>
                     </div>
 
@@ -222,28 +274,55 @@ export function IndustryAppsView({
                         "transition-[opacity,transform] duration-150"
                       }
                     >
-                      <button
-                        type="button"
-                        className={
-                          "h-8 px-3.5 rounded-full bg-ink text-white text-ui font-medium " +
-                          "hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
-                        }
-                        data-testid={`industry-app-go-${app.id}`}
-                        disabled={locked}
-                        aria-disabled={locked}
-                        aria-label={lockTip ? `${t("industry_apps.go")}: ${lockTip}` : t("industry_apps.go")}
-                        title={lockTip}
-                        onClick={() => {
-                          if (locked) return;
-                          if (app.mode === "external" && app.url) {
-                            openExternal(app.url);
-                            return;
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          className={
+                            "h-8 px-2.5 rounded-full border text-ui font-medium inline-flex items-center gap-1 " +
+                            (mined
+                              ? "border-lineStrong bg-chromeHover text-ink"
+                              : "border-line bg-panel text-muted hover:text-ink hover:border-lineStrong")
                           }
-                          setActive(app);
-                        }}
-                      >
-                        {t("industry_apps.go")}
-                      </button>
+                          data-testid={`industry-app-mine-${app.id}`}
+                          aria-pressed={mined}
+                          aria-label={mined ? t("industry_apps.remove_mine") : t("industry_apps.add_mine")}
+                          title={mined ? t("industry_apps.remove_mine") : t("industry_apps.add_mine")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleMineApp(app.id);
+                          }}
+                        >
+                          <IconStar
+                            size={14}
+                            stroke={1.7}
+                            fill={mined ? "currentColor" : "none"}
+                            className={mined ? "text-warnInk" : undefined}
+                            aria-hidden
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          className={
+                            "h-8 px-3.5 rounded-full bg-ink text-white text-ui font-medium " +
+                            "hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
+                          }
+                          data-testid={`industry-app-go-${app.id}`}
+                          disabled={locked}
+                          aria-disabled={locked}
+                          aria-label={lockTip ? `${t("industry_apps.go")}: ${lockTip}` : t("industry_apps.go")}
+                          title={lockTip}
+                          onClick={() => {
+                            if (locked) return;
+                            if (app.mode === "external" && app.url) {
+                              openExternal(app.url);
+                              return;
+                            }
+                            setActive(app);
+                          }}
+                        >
+                          {t("industry_apps.go")}
+                        </button>
+                      </div>
                       {lockTip ? (
                         <div
                           className="max-w-[11rem] rounded-md bg-ink text-white text-meta px-2 py-1 leading-snug shadow-sm"

@@ -22,7 +22,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Iterable, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .. import model_config as _model_config
 from ..agent import build_engine
@@ -4229,63 +4229,118 @@ class SessionManager:
     _INTERMEDIATE_ARTIFACT_NAME = re.compile(
         r"(?i)(?:^|[_.-])(?:raw|tmp|temp|cache|partial|scratch)(?:[_.-]|$)"
     )
+    # Final handoffs the agent marked for the user: [Title](artifact:relative/path).
+    _ARTIFACT_LINK = re.compile(r"\]\(\s*artifact:([^)\s]+)\s*\)", re.I)
+
+    def _declared_artifact_link_paths(self, session_id: str) -> list[str]:
+        """Paths the agent (or a tool hint) handed off via `artifact:` markdown links."""
+        record = self.session_store.load(session_id)
+        if not record or not record.messages:
+            return []
+        from ..attachments import content_to_text
+
+        out: list[str] = []
+        seen: set[str] = set()
+        for m in record.messages:
+            if m.get("role") not in ("assistant", "tool"):
+                continue
+            text = content_to_text(m.get("content"), image_placeholder="")
+            if not text:
+                continue
+            for match in self._ARTIFACT_LINK.finditer(text):
+                raw = match.group(1).strip()
+                try:
+                    raw = unquote(raw)
+                except Exception:
+                    pass
+                if not raw or raw in seen:
+                    continue
+                seen.add(raw)
+                out.append(raw)
+        return out
+
+    def _artifact_list_entry(
+        self, path: Path, *, rel: str
+    ) -> Optional[dict[str, Any]]:
+        """One Artifacts-panel row, or None if this file is not a user deliverable."""
+        name = path.name
+        if name.startswith(".") or self._TOOL_SPILL_NAME.match(name):
+            return None
+        if self._INTERMEDIATE_ARTIFACT_NAME.search(path.stem):
+            return None
+        if path.suffix.lower() not in self._ARTIFACT_SUFFIXES:
+            return None
+        try:
+            if not path.is_file():
+                return None
+            st = path.stat()
+        except OSError:
+            return None
+        return {
+            "path": rel.replace("\\", "/"),
+            # Absolute path for "Copy path" — the relative one is useless
+            # outside the app (tester catch 2026-07-12: it copied just the
+            # filename).
+            "abs_path": str(path.resolve()),
+            "name": path.name,
+            "kind": _artifact_kind(path),
+            "size": st.st_size,
+            "modified_at": st.st_mtime,
+        }
 
     def list_artifacts(self, session_id: str) -> list[dict[str, Any]]:
-        root = self._artifact_scan_root(session_id)
-        if root is None or not root.is_dir():
-            return []
-        out: list[dict[str, Any]] = []
-        # os.walk with in-place pruning, NOT rglob: rglob descends first and filters after,
-        # so a home-directory workspace walked into ~/Library and tripped the macOS App Data
-        # TCC prompt ("OpenWorker would like to access data from other apps") on every turn.
-        # Pruning here means those directories are never entered at all.
-        from ..tools.search import OS_DATA_DIRS
+        """产出文件 = final deliverables, not "everything under one folder".
 
-        # tool-output = bounded tool-result spills; never show as "产出文件".
-        skip = {
-            "node_modules",
-            "target",
-            "dist",
-            "__pycache__",
-            "tool-output",
-            "tmp",
-            "temp",
-            "cache",
-            ".cache",
-        } | OS_DATA_DIRS
-        for dirpath, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skip]
-            for name in files:
-                if name.startswith("."):
-                    continue
-                # Spill files sometimes land at scratch root with the same naming.
-                if self._TOOL_SPILL_NAME.match(name):
-                    continue
-                stem = Path(name).stem
-                if self._INTERMEDIATE_ARTIFACT_NAME.search(stem):
-                    continue
-                path = Path(dirpath) / name
-                if path.suffix.lower() not in self._ARTIFACT_SUFFIXES:
-                    continue
-                try:
-                    st = path.stat()
-                    if not path.is_file():
+        1. Declared handoffs: `[…](artifact:…)` in assistant/tool messages, resolved
+           under any session root (workspace, scratch, grants, home deliverables).
+        2. Scratch heuristic: still walk the session scratch for deliverable suffixes
+           so uncited scratch writes still show up — never walk the whole workspace.
+        """
+        by_abs: dict[str, dict[str, Any]] = {}
+
+        def _add(entry: Optional[dict[str, Any]]) -> None:
+            if not entry:
+                return
+            key = entry["abs_path"]
+            if key not in by_abs:
+                by_abs[key] = entry
+
+        # (1) Agent-marked deliverables — anywhere they landed.
+        for raw in self._declared_artifact_link_paths(session_id):
+            target, _err = self._artifact_target(session_id, raw)
+            if target is None:
+                continue
+            _add(self._artifact_list_entry(target, rel=raw))
+
+        # (2) Scratch walk only (not the project tree).
+        root = self._artifact_scan_root(session_id)
+        if root is not None and root.is_dir():
+            # os.walk with in-place pruning, NOT rglob: rglob descends first and filters
+            # after — pruning here means OS data dirs are never entered (macOS TCC).
+            from ..tools.search import OS_DATA_DIRS
+
+            skip = {
+                "node_modules",
+                "target",
+                "dist",
+                "__pycache__",
+                "tool-output",
+                "tmp",
+                "temp",
+                "cache",
+                ".cache",
+            } | OS_DATA_DIRS
+            for dirpath, dirs, files in os.walk(root):
+                dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skip]
+                for name in files:
+                    path = Path(dirpath) / name
+                    try:
+                        rel = str(path.relative_to(root))
+                    except ValueError:
                         continue
-                    out.append(
-                        {
-                            "path": str(path.relative_to(root)),
-                            # Absolute path for "Copy path" — the relative one is useless
-                            # outside the app (tester catch 2026-07-12: it copied just the
-                            # filename).
-                            "abs_path": str(path),
-                            "name": path.name,
-                            "kind": _artifact_kind(path),
-                            "size": st.st_size,
-                            "modified_at": st.st_mtime,
-                        }
-                    )
-                except OSError:
-                    continue
+                    _add(self._artifact_list_entry(path, rel=rel))
+
+        out = list(by_abs.values())
         out.sort(key=lambda a: a["modified_at"], reverse=True)
         return out[:80]
 

@@ -378,8 +378,36 @@ def test_gated_session_artifacts_list_scratch_not_repo(tmp_path):
 
     arts = mgr.list_artifacts(sid)
     names = {a["name"] for a in arts}
-    # The repo's files are NOT artifacts; the scratch report is.
+    # Uncited repo files are NOT artifacts; the scratch report is.
     assert "report.html" in names and "README.md" not in names
+
+
+def test_declared_workspace_deliverable_lists_as_artifact(tmp_path):
+    """产出文件 = marked final handoffs — even when written under the project workspace."""
+    mgr = _cowork_manager(tmp_path)
+    repo = _repo(tmp_path)
+    sid = "sessGatedDeclare1"
+    engine = mgr.get_engine(sid, agent="code", workspace=str(repo))
+    assert engine is not None
+    img = repo / "generated" / "diving_cat.png"
+    img.parent.mkdir(parents=True)
+    img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"cat")
+    engine.messages = [
+        {"role": "user", "content": "画一只潜水猫"},
+        {
+            "role": "assistant",
+            "content": "好了 — [diving_cat](artifact:generated/diving_cat.png)",
+        },
+    ]
+    mgr.save(sid, engine)
+
+    arts = mgr.list_artifacts(sid)
+    names = {a["name"] for a in arts}
+    assert "diving_cat.png" in names
+    assert "README.md" not in names  # uncited workspace file still excluded
+    hit = next(a for a in arts if a["name"] == "diving_cat.png")
+    assert hit["path"] == "generated/diving_cat.png"
+    assert Path(hit["abs_path"]).resolve() == img.resolve()
 
 
 def test_artifact_chips_resolve_in_workspace_and_scratch(tmp_path):

@@ -115,7 +115,7 @@ describe("Chronological list row actions (⋮ menu)", () => {
   // The Recent list sorts by updated_at desc with store order breaking ties, so index 0 = s-ops-1.
   const openOpsMenu = () => fireEvent.click(screen.getAllByTestId("row-menu")[0]);
 
-  it("rename / pin / archive / two-step delete all live behind the row's single kebab", async () => {
+  it("rename / pin / archive / delete-confirm all live behind the row's single kebab", async () => {
     stubFetch([
       { match: "/v1/personas", method: "GET", json: PERSONAS },
       { match: "/v1/settings", method: "GET", json: { nav_layout: "flat" } },
@@ -141,12 +141,18 @@ describe("Chronological list row actions (⋮ menu)", () => {
     fireEvent.click(screen.getByTestId("row-menu-archive"));
     expect(baseProps.onArchiveSession).toHaveBeenCalledWith("s-ops-1", true);
 
-    // Delete is two-step: first click arms ("Delete?"), the second deletes.
+    // Delete opens a confirm popover; Cancel dismisses, Confirm deletes.
     openOpsMenu();
     fireEvent.click(screen.getByTestId("row-menu-delete"));
     expect(baseProps.onDeleteSession).not.toHaveBeenCalled();
-    expect(screen.getByTestId("row-menu-delete").textContent).toContain("Delete?");
+    expect(screen.getByTestId("session-delete-confirm")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("session-delete-cancel"));
+    expect(screen.queryByTestId("session-delete-confirm")).toBeNull();
+    expect(baseProps.onDeleteSession).not.toHaveBeenCalled();
+
+    openOpsMenu();
     fireEvent.click(screen.getByTestId("row-menu-delete"));
+    fireEvent.click(screen.getByTestId("session-delete-confirm-btn"));
     expect(baseProps.onDeleteSession).toHaveBeenCalledWith("s-ops-1");
   });
 

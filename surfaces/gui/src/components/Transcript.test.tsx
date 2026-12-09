@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Transcript } from "./Transcript";
+import { formatMessageTime } from "../formatMessageTime";
 import { humanizeTool } from "../humanize";
 import type { Item } from "../types";
 
@@ -240,7 +241,7 @@ describe("bubble hover affordances (FB-005)", () => {
     const stamps = screen.getAllByTestId("bubble-ts");
     expect(stamps).toHaveLength(1); // the ts-less assistant bubble shows none
     const when = new Date(TS * 1000);
-    expect(stamps[0].textContent).toBe(when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+    expect(stamps[0].textContent).toBe(formatMessageTime(TS));
     expect(stamps[0].getAttribute("title")).toBe(when.toLocaleString());
   });
 });
@@ -405,12 +406,15 @@ describe("mode notice", () => {
     expect(block.className).toContain("notice-block");
   });
 
-  it("leaves untitled status notices as plain one-liners", () => {
+  it("leaves untitled status notices as centered chip lines", () => {
     render(
       <Transcript items={[{ kind: "notice", tone: "info", text: "Context compacted" }]} running={false} onApprove={() => {}} />,
     );
     expect(screen.queryByTestId("mode-notice")).toBeNull();
-    expect(screen.getByText("Context compacted").className).not.toContain("notice-block");
+    const chip = screen.getByText("Context compacted");
+    expect(chip.className).toContain("notice-chip");
+    expect(chip.parentElement?.className).toContain("notice-line");
+    expect(chip.parentElement?.className).not.toContain("notice-block");
   });
 
   it("carries no trace link in the hover strip, and a user message is addressable by its id", () => {

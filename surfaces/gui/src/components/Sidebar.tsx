@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getI18n, useTranslation } from "react-i18next";
 import {
   AUTOMATIONS_CHANGED,
@@ -270,9 +270,15 @@ export function Sidebar(props: Props) {
     : null;
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
-  // Two-step delete inside the row's ⋮ menu: Delete arms ("Delete?"), a second click deletes.
-  // Archive is the primary way to put a conversation away — one click, reversible.
-  const [confirmDelId, setConfirmDelId] = useState<string | null>(null);
+  // Delete confirm popover (caret card) — opens from the row ⋮ menu's Delete item.
+  // Archive remains the primary reversible put-away; delete is irreversible.
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    id: string;
+    top: number;
+    left: number;
+    flip: boolean;
+    anchor: HTMLElement;
+  } | null>(null);
   // The open row-actions ⋮ menu (one at a time). Fixed-position, not absolute: the expanded
   // accordion group clips overflow (its rounded fill), so an absolute popover on its lower rows
   // would be cut off — same constraint as SlackDetail's person picker.
@@ -282,15 +288,29 @@ export function Sidebar(props: Props) {
     left: number;
     anchor: HTMLElement;
   } | null>(null);
-  const closeRowMenu = () => {
+  const closeRowMenu = () => setRowMenu(null);
+  const closeDeleteConfirm = () => setDeleteConfirm(null);
+  const openDeleteConfirm = (id: string, anchor: HTMLElement) => {
+    const row = (anchor.closest(".group") as HTMLElement | null) || anchor;
+    const rr = row.getBoundingClientRect();
+    const POP_W = 320;
+    const POP_H = 168;
+    let left = rr.right + 12;
+    let flip = false;
+    if (left + POP_W > window.innerWidth - 8) {
+      left = Math.max(8, rr.left - POP_W - 12);
+      flip = true;
+    }
+    let top = rr.top + rr.height / 2 - POP_H / 2;
+    top = Math.max(8, Math.min(top, window.innerHeight - POP_H - 8));
     setRowMenu(null);
-    setConfirmDelId(null);
+    setDeleteConfirm({ id, top, left, flip, anchor: row });
   };
   const openRowMenu = (id: string, anchor: HTMLElement) => {
     const r = anchor.getBoundingClientRect();
     const MENU_W = 160; // w-40
     const MENU_H = 150; // ~4 items + divider; only used to flip upward near the window bottom
-    setConfirmDelId(null);
+    setDeleteConfirm(null);
     setRowMenu({
       id,
       top: r.bottom + 4 + MENU_H > window.innerHeight ? r.top - MENU_H : r.bottom + 4,
@@ -316,6 +336,23 @@ export function Sidebar(props: Props) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowMenu]);
+  useEffect(() => {
+    if (!deleteConfirm) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeDeleteConfirm();
+    const onScroll = (e: Event) => {
+      const t = e.target;
+      if (t === document || (t instanceof Node && t.contains(deleteConfirm.anchor))) {
+        closeDeleteConfirm();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deleteConfirm]);
   const [showArchived, setShowArchived] = useState(false);
   // Surfaced + enabled personas drive the surface list + family-aware behavior.
   // Refetched on the personas-changed event so an enable/install/delete in Settings
@@ -486,11 +523,11 @@ export function Sidebar(props: Props) {
     .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
 
   // Row actions live behind ONE ⋮ kebab per row (FB-011: four hover icons read as clutter) —
-  // the menu offers Rename · Pin/Unpin · Archive/Unarchive · Delete, with the two-step delete
-  // confirm kept inside it. Shared by BOTH row styles, so the chronological cardRow offers the
-  // same actions as the persona accordion's sessionRow (owner ask 2026-07-09).
+  // the menu offers Rename · Pin/Unpin · Archive/Unarchive · Delete; Delete opens a caret
+  // confirm popover (not an in-menu two-step). Shared by BOTH row styles.
   const rowActions = (s: SessionInfo, title: string) => {
     const menuOpen = rowMenu?.id === s.session_id;
+    const confirmOpen = deleteConfirm?.id === s.session_id;
     const item = (testid: string, icon: IconName, label: string, onClick: () => void) => (
       <button
         className="w-full flex items-center gap-2 px-2.5 py-1.5 text-ui text-left hover:bg-paper"
@@ -507,12 +544,12 @@ export function Sidebar(props: Props) {
     );
     return (
       <span
-        // Stay visible while this row's menu is open — the pointer may be on the menu, off the row.
+        // Stay visible while this row's menu / delete confirm is open — the pointer may leave the row.
         // The slot is always reserved (w-7) and only fades in on hover, so the title never
         // re-truncates when the pointer arrives (owner catch 2026-09-03).
         className={
           "absolute inset-y-0 right-0 flex items-center " +
-          (menuOpen ? "visible" : "invisible group-hover:visible")
+          (menuOpen || confirmOpen ? "visible" : "invisible group-hover:visible")
         }
         onClick={(e) => e.stopPropagation()}
       >
@@ -524,7 +561,7 @@ export function Sidebar(props: Props) {
           data-testid="row-menu"
           className={
             "w-5 h-5 grid place-items-center rounded hover:bg-chromeHover " +
-            (menuOpen ? "text-ink bg-chromeHover" : "text-faint hover:text-ink")
+            (menuOpen || confirmOpen ? "text-ink bg-chromeHover" : "text-faint hover:text-ink")
           }
           onClick={(e) => (menuOpen ? closeRowMenu() : openRowMenu(s.session_id, e.currentTarget))}
         >
@@ -550,37 +587,73 @@ export function Sidebar(props: Props) {
                 props.onArchiveSession(s.session_id, !s.archived),
               )}
               <div className="h-px bg-line my-1 mx-2" />
-              {confirmDelId === s.session_id ? (
-                <button
-                  title={t("sidebar.confirm_delete")}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-ui text-left font-medium text-danger hover:bg-paper"
-                  data-testid="row-menu-delete"
-                  role="menuitem"
-                  onClick={() => {
-                    closeRowMenu();
-                    props.onDeleteSession(s.session_id);
-                  }}
-                >
-                  <Icon name="trash" size={13} className="shrink-0" />
-                  <span className="flex-1">{t("sidebar.delete_confirm")}</span>
-                </button>
-              ) : (
-                <button
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-ui text-left text-danger hover:bg-paper"
-                  data-testid="row-menu-delete"
-                  role="menuitem"
-                  onClick={() => setConfirmDelId(s.session_id)}
-                >
-                  <Icon name="trash" size={13} className="shrink-0" />
-                  <span className="flex-1">{t("sidebar.delete")}</span>
-                </button>
-              )}
+              <button
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 text-ui text-left text-danger hover:bg-paper"
+                data-testid="row-menu-delete"
+                role="menuitem"
+                onClick={() => openDeleteConfirm(s.session_id, rowMenu!.anchor)}
+              >
+                <Icon name="trash" size={13} className="shrink-0" />
+                <span className="flex-1">{t("sidebar.delete")}</span>
+              </button>
             </div>
           </>
         )}
       </span>
     );
   };
+
+  const deleteConfirmPopover =
+    deleteConfirm && (
+      <>
+        <div className="fixed inset-0 z-[55]" onClick={closeDeleteConfirm} data-testid="session-delete-backdrop" />
+        <div
+          className="session-delete-confirm"
+          style={{ top: deleteConfirm.top, left: deleteConfirm.left }}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="session-delete-title"
+          aria-describedby="session-delete-body"
+          data-testid="session-delete-confirm"
+        >
+          <span
+            className={
+              "session-delete-confirm__caret" +
+              (deleteConfirm.flip ? " session-delete-confirm__caret--right" : "")
+            }
+            aria-hidden
+          />
+          <h2 id="session-delete-title" className="session-delete-confirm__title">
+            {t("sidebar.delete_title")}
+          </h2>
+          <p id="session-delete-body" className="session-delete-confirm__body">
+            {t("sidebar.delete_body")}
+          </p>
+          <div className="session-delete-confirm__actions">
+            <button
+              type="button"
+              className="session-delete-confirm__btn"
+              data-testid="session-delete-cancel"
+              onClick={closeDeleteConfirm}
+            >
+              {t("sidebar.cancel")}
+            </button>
+            <button
+              type="button"
+              className="session-delete-confirm__btn session-delete-confirm__btn--danger"
+              data-testid="session-delete-confirm-btn"
+              onClick={() => {
+                const id = deleteConfirm.id;
+                closeDeleteConfirm();
+                props.onDeleteSession(id);
+              }}
+            >
+              {t("sidebar.delete")}
+            </button>
+          </div>
+        </div>
+      </>
+    );
 
   // A compact session row (mock §141 grouped/recent rows): one-line title + right-side indicators,
   // with the ⋮ actions kebab revealed on hover. Used in accordion bodies + grouped cards.
@@ -1076,10 +1149,37 @@ export function Sidebar(props: Props) {
     );
   };
 
+  const sidebarRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = sidebarRef.current;
+    if (!el) return;
+    const blockSelect = (e: Event) => {
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("input, textarea, [contenteditable='true']")) return;
+      e.preventDefault();
+    };
+    el.addEventListener("selectstart", blockSelect);
+    return () => el.removeEventListener("selectstart", blockSelect);
+  }, []);
+
   return (
     <div
+      ref={sidebarRef}
       className="sidebar flex flex-col min-h-0 bg-sidebar"
       onMouseLeave={props.onPeekLeave}
+      onMouseDown={(e) => {
+        // Block text caret / I-beam on press-drag over session titles (keep rename + window drag).
+        if (e.button !== 0) return;
+        const el = e.target as HTMLElement | null;
+        if (el?.closest?.(`input, textarea, [contenteditable='true'], .${WINDOW_DRAG_CLASS}`)) return;
+        e.preventDefault();
+        window.getSelection()?.removeAllRanges();
+      }}
+      onDragStart={(e) => {
+        const el = e.target as HTMLElement | null;
+        if (el?.closest?.(`input, textarea, [contenteditable='true'], .${WINDOW_DRAG_CLASS}`)) return;
+        e.preventDefault();
+      }}
     >
       {/* Brand / titleband — web vs desktop are separate:
           Web: wordmark + version + pin on one compact row.
@@ -1095,11 +1195,13 @@ export function Sidebar(props: Props) {
         {props.desktopOverlay ? (
           <span className={"sr-only " + WINDOW_DRAG_LABEL_CLASS}>{APP_NAME}</span>
         ) : (
-          <div className={"brand-wordmark text-heading min-w-0 flex-1 flex items-center gap-2 " + WINDOW_DRAG_LABEL_CLASS}>
-            <img src={appLogo} alt="" className="brand-logo" width={22} height={22} draggable={false} />
-            {APP_NAME}
-            <span className="beta-tag" data-testid="app-version-tag">
-              {appVersionLabel}
+          <div className={"brand-wordmark text-heading min-w-0 flex-1 flex items-start gap-2 " + WINDOW_DRAG_LABEL_CLASS}>
+            <img src={appLogo} alt="" className="brand-logo mt-0.5" width={22} height={22} draggable={false} />
+            <span className="brand-wordmark-text">
+              <span className="brand-wordmark-name">{APP_NAME}</span>
+              <span className="brand-version" data-testid="app-version-tag">
+                {appVersionLabel}
+              </span>
             </span>
           </div>
         )}
@@ -1139,11 +1241,13 @@ export function Sidebar(props: Props) {
       {/* Desktop only: wordmark + version directly above 新建会话. */}
       {props.desktopOverlay && (
         <div className="px-2.5 pt-1 pb-0.5">
-          <div className="brand-wordmark text-heading px-2 flex items-center gap-2">
-            <img src={appLogo} alt="" className="brand-logo" width={22} height={22} draggable={false} />
-            {APP_NAME}
-            <span className="beta-tag" data-testid="app-version-tag">
-              {appVersionLabel}
+          <div className="brand-wordmark text-heading px-2 flex items-start gap-2">
+            <img src={appLogo} alt="" className="brand-logo mt-0.5" width={22} height={22} draggable={false} />
+            <span className="brand-wordmark-text">
+              <span className="brand-wordmark-name">{APP_NAME}</span>
+              <span className="brand-version" data-testid="app-version-tag">
+                {appVersionLabel}
+              </span>
             </span>
           </div>
         </div>
@@ -1507,6 +1611,8 @@ export function Sidebar(props: Props) {
           </button>
         </div>
       </div>
+
+      {deleteConfirmPopover}
 
       {searchModalOpen && (
         <SearchModal

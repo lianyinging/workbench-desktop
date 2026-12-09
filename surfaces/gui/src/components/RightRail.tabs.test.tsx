@@ -1,7 +1,12 @@
-import { act, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RightRail } from "./RightRail";
 import { OPEN_ARTIFACT_EVENT } from "./Markdown";
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 vi.mock("../api", async () => {
   const actual: any = await vi.importActual("../api");
@@ -29,6 +34,34 @@ vi.mock("../api", async () => {
 });
 
 describe("RightRail multi-tab viewer", () => {
+  it("opens a new-tab home with actions + artifacts via +", async () => {
+    const { getByTestId } = render(
+      <RightRail
+        active
+        sessionId="s1"
+        refreshKey={0}
+        toolNames={[]}
+        todo={[]}
+        running={false}
+      />,
+    );
+    await act(async () => {});
+    // Need at least one file tab so the viewer chrome (with +) is mounted.
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(OPEN_ARTIFACT_EVENT, { detail: { path: "a.png" } }));
+    });
+    await act(async () => {});
+
+    await act(async () => {
+      getByTestId("artifact-tab-add").click();
+    });
+
+    expect(getByTestId("artifact-home-panel")).toBeTruthy();
+    expect(getByTestId("artifact-home-action-browser").textContent).toMatch(/browser|浏览器/i);
+    expect(getByTestId("artifact-home-list").textContent).toContain("a.png");
+    expect(screen.getByTestId("artifact-panel-tab").textContent).toMatch(/new tab|新标签页/i);
+  });
+
   it("opens multiple artifact tabs and switches between them", async () => {
     render(
       <RightRail

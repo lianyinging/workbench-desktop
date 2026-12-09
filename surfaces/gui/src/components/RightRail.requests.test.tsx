@@ -124,7 +124,7 @@ describe("RightRail artifact request ownership", () => {
     render(<RightRail {...baseProps} />);
     openArtifacts();
     fireEvent.click(await screen.findByText("first.md"));
-    fireEvent.click(screen.getByTestId("artifact-crumb-back"));
+    fireEvent.click(screen.getByTestId("artifact-tabs").querySelector(".artifact-tab-close")!);
     fireEvent.click(screen.getByText("second.md"));
 
     await act(async () => secondRead.resolve(content("second.md", "Current content")));

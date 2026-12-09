@@ -85,6 +85,7 @@ import { isTauri, macosMajor, platformOS, subscribeFullscreen } from "./tauri";
 import { Icon } from "./components/Icon";
 import appLogo from "./assets/logo.png";
 import { Sidebar } from "./components/Sidebar";
+import { PaneResizeHandle } from "./components/PaneResizeHandle";
 import { ThinkingBlock, Transcript } from "./components/Transcript";
 import { TranscriptMinimap } from "./components/TranscriptMinimap";
 import { StallAskCard } from "./components/StallAskCard";
@@ -546,11 +547,17 @@ export function App() {
         if (navBeforePreview.current === null) navBeforePreview.current = cur;
         return true;
       });
-    } else if (navBeforePreview.current !== null) {
-      setNavCollapsed(navBeforePreview.current);
-      navBeforePreview.current = null;
+    } else {
+      // Restore left nav if we auto-collapsed it for the preview.
+      if (navBeforePreview.current !== null) {
+        setNavCollapsed(navBeforePreview.current);
+        navBeforePreview.current = null;
+      }
+      // Done with wide preview / panel / team view → collapse the right rail
+      // (don't leave the default session inspector behind).
+      setRailHiddenPersist(true);
     }
-  }, []);
+  }, [setRailHiddenPersist]);
   // Layout effect on purpose: a passive effect registers after paint, leaving a boot-splash
   // window where the app is visible but ⌘B/⌘, are dead (input arriving right after load was
   // dropped). Registering at commit closes that gap.
@@ -2738,6 +2745,9 @@ export function App() {
         desktopOverlay={overlay}
       />
       )}
+      {!industryAppsSolo && !navCollapsed && (
+        <PaneResizeHandle edge="nav" label={t("topbar.resize_sidebar")} />
+      )}
       {/* Overlay titlebar only: full-page surfaces have no .main-topbar. Skip kit / industry /
           automations — their fixed chrome is the drag region (avoids a double top gap). Must not
           render on plain web — as a grid sibling it would steal the 1fr column and squeeze main. */}
@@ -3031,11 +3041,15 @@ export function App() {
                         </div>
                       ) : (
                         <div
-                          className={"notice " + (n.tone === "warn" ? "warn" : "")}
+                          className={
+                            "notice notice-line" +
+                            (n.tone === "warn" ? " warn" : n.tone === "info" ? " info" : "")
+                          }
                           key={`soft-notice-${i}`}
                           data-testid="idle-mode-notice"
+                          role="status"
                         >
-                          {n.text}
+                          <span className="notice-chip">{n.text}</span>
                         </div>
                       ),
                     )}
@@ -3085,11 +3099,15 @@ export function App() {
                         </div>
                       ) : (
                         <div
-                          className={"notice " + (n.tone === "warn" ? "warn" : "")}
+                          className={
+                            "notice notice-line" +
+                            (n.tone === "warn" ? " warn" : n.tone === "info" ? " info" : "")
+                          }
                           key={`soft-notice-${i}`}
                           data-testid="idle-mode-notice"
+                          role="status"
                         >
-                          {n.text}
+                          <span className="notice-chip">{n.text}</span>
                         </div>
                       ),
                     )}
@@ -3250,8 +3268,8 @@ export function App() {
                     ))}
                   </div>
                 ) : (
-                  <div className="notice" data-testid="mode-chrome-tip">
-                    {modeChromeTip.text}
+                  <div className="notice notice-line info" data-testid="mode-chrome-tip" role="status">
+                    <span className="notice-chip">{modeChromeTip.text}</span>
                   </div>
                 )
               ) : null}

@@ -54,7 +54,24 @@
   font-family: "Manrope", -apple-system, system-ui, sans-serif;
   font-weight: 700;
   letter-spacing: -0.015em;
-  white-space: nowrap; /* the BETA chip rides the same line, never wraps under */
+}
+.brand-wordmark-text {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  line-height: 1.15;
+}
+.brand-wordmark-name {
+  white-space: nowrap;
+}
+.brand-version {
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--faint);
+  line-height: 1.2;
 }
 .brand-logo {
   width: 22px;
@@ -160,6 +177,8 @@
      edge with no value at the default size (owner catch 2026-09-16: chat ran under the
      artifact panel and the topbar shrank until the title sat on the reveal button). */
   --artifact-rail-w: min(62vw, 960px);
+  --nav-w: 300px;
+  --rail-w: 332px;
 }
 /* Text size (Settings ▸ General, per device — src/textSize.ts): one notch either side of the
    default. */
@@ -257,8 +276,9 @@ body {
 }
 
 .app {
+  position: relative;
   display: grid;
-  grid-template-columns: 300px 1fr;
+  grid-template-columns: var(--nav-w, 300px) 1fr;
   grid-template-rows: minmax(0, 1fr); /* row fills viewport AND allows children to shrink */
   height: 100%;
   width: 100%;
@@ -280,6 +300,21 @@ body {
   /* Hairline edge (owner 2026-09-03): half a CSS pixel = one device pixel on Retina, the
      thinnest line the display draws; 1x screens round it up to a normal 1px line. */
   border-right: 0.5px solid var(--line);
+}
+/* Nav chrome is click targets, not copyable prose — press-drag must not show an I-beam
+   or blue selection on session titles (same rule as artifact tabs). */
+.sidebar,
+.sidebar * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-user-drag: none;
+}
+.sidebar input,
+.sidebar textarea {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  cursor: text;
+  -webkit-user-drag: auto;
 }
 /* ---- Web sidebar brand (no traffic lights) -------------------------------- */
 /* Compact row: wordmark + pin share one line (Sidebar.tsx when !desktopOverlay). */
@@ -374,7 +409,7 @@ body {
   top: 0;
   bottom: 0;
   left: 0;
-  width: 300px;
+  width: var(--nav-w, 300px);
   z-index: 60;
   transform: translateX(-100%);
   transition: transform 0.18s ease;
@@ -471,7 +506,7 @@ body {
   -webkit-backdrop-filter: blur(8px);
   z-index: 6;
 }
-.main.rail-open .main-topbar { right: 332px; }
+.main.rail-open .main-topbar { right: var(--rail-w, 332px); }
 /* Left-aligned title column — sits in the topbar flex after the contextual cluster, ellipsizes
    into the remaining space before the right-side actions. */
 .main-title {
@@ -546,7 +581,7 @@ body {
 .app.tauri-overlay.surface-fullpage .surface-window-drag {
   position: fixed;
   top: 0;
-  left: 300px;
+  left: var(--nav-w, 300px);
   right: 0;
   height: 36px;
   z-index: 35;
@@ -758,7 +793,7 @@ body {
   height: 3px;
   background: var(--ink);
 }
-.main.rail-open .main-chat { margin-right: 332px; }
+.main.rail-open .main-chat { margin-right: var(--rail-w, 332px); }
 /* 40px top gutter: the transcript needs clear air under the edgeless glass topbar
    (owner call 2026-08-21 — bubbles sat nearly against the title).
    Bottom pad is deliberately generous: the dock fade lives inside this band so the
@@ -1000,9 +1035,59 @@ html[data-platform="linux"] .hairline-scroll::-webkit-scrollbar-thumb:hover {
 .tool .args { font-family: var(--mono); font-size: var(--fs-meta); color: var(--faint); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool .status { float: right; font-size: var(--fs-label); }
 .tool .status.ok { color: var(--ok); }
-.tool .status.denied, .tool .status.error { color: var(--accent); }
+.tool .status.denied, .tool .status.error { color: var(--danger); }
 
 .notice { font-size: var(--fs-ui); color: var(--muted); text-align: center; }
+/* One-line session status (已中断 / 上下文已压缩 / …): quiet chip between hairlines —
+   not accent-blue link text. */
+.notice-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 14px 0;
+  font-size: var(--fs-meta);
+  color: var(--faint);
+}
+.notice-line::before,
+.notice-line::after {
+  content: "";
+  flex: 1;
+  max-width: 56px;
+  border-top: 1px solid var(--line);
+}
+.notice-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(100%, 28rem);
+  padding: 3px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: var(--fs-label);
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+}
+.notice-line.info .notice-chip {
+  background: var(--paper);
+  border-color: var(--line);
+  color: var(--muted);
+}
+.notice-line.warn .notice-chip {
+  background: var(--warn-soft);
+  border-color: rgb(var(--warn-ink-rgb) / 0.22);
+  color: var(--warn-ink);
+}
+.notice-line .btn {
+  flex: none;
+  margin: 0;
+  font-size: var(--fs-label);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
 /* Session socket dropped (machine link or local sidecar): a quiet strip above the composer
    while the client retries — the composer itself is disabled, this says why. */
 .reconnecting-strip {
@@ -1019,7 +1104,6 @@ html[data-platform="linux"] .hairline-scroll::-webkit-scrollbar-thumb:hover {
 }
 .unauthorized-title { font-weight: 600; color: var(--ink); }
 .unauthorized-body { font-size: var(--fs-ui); color: var(--muted); line-height: 1.45; }
-.notice.warn { color: var(--accent); }
 /* Mode banner: prose, so it reads left-aligned in a card rather than as a centred
    status line. Same `notice` item, switched on by a title. */
 .notice-block {
@@ -1028,8 +1112,15 @@ html[data-platform="linux"] .hairline-scroll::-webkit-scrollbar-thumb:hover {
   text-align: left; margin: 12px 0; padding: 11px 13px;
   border: 1px solid var(--line); border-radius: 9px; background: var(--paper);
   display: flex; flex-direction: column; gap: 7px; line-height: 1.5;
+  color: var(--muted);
+}
+.notice-block.warn {
+  background: var(--warn-soft);
+  border-color: rgb(var(--warn-ink-rgb) / 0.22);
+  color: var(--warn-ink);
 }
 .notice-block .notice-title { font-weight: 600; color: var(--ink); }
+.notice-block.warn .notice-title { color: var(--warn-ink); }
 .notice-block p { margin: 0; }
 
 /* Stall watchdog ask card — shown before optional auto-stop on a quiet turn. */
@@ -1681,7 +1772,7 @@ html[data-theme="dark"] .composer-skill-chip {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 332px;
+  width: var(--rail-w, 332px);
   overflow-y: auto;
   background: rgb(var(--chrome-rgb) / 0.84);
   border-left: 1px solid var(--line);
@@ -1708,6 +1799,53 @@ html[data-theme="dark"] .composer-skill-chip {
 }
 .main.rail-open:has(.right-rail.artifact-mode) .main-chat { margin-right: var(--artifact-rail-w); }
 .main.rail-open:has(.right-rail.artifact-mode) .main-topbar { right: var(--artifact-rail-w); }
+
+/* Three-pane dividers: hover knob + drag to resize nav / rail / artifact rail. */
+.pane-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  z-index: 30;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  outline: none;
+}
+.pane-resize-nav {
+  left: calc(var(--nav-w, 300px) - 4px);
+}
+.right-rail > .pane-resize-handle {
+  left: -4px;
+}
+/* Hover / drag: deepen the existing divider line only (no knob block). */
+.pane-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background 0.12s ease, width 0.12s ease;
+  pointer-events: none;
+}
+.pane-resize-handle:hover::after,
+.pane-resize-handle:focus-visible::after,
+.pane-resize-handle.is-dragging::after {
+  width: 2px;
+  background: var(--line-strong);
+}
+body.pane-resizing,
+body.pane-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
 .rail-section { border-bottom: 1px solid var(--line); padding: 14px 0; }
 .rail-section-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; min-height: 24px; }
 .rail-section-toggle { flex: 1; display: flex; gap: 8px; align-items: center; cursor: pointer; font: inherit; font-size: var(--fs-ui); font-weight: 600; color: var(--ink); user-select: none; border: 0; background: transparent; padding: 0; text-align: left; }
@@ -1882,9 +2020,117 @@ html[data-theme="dark"] .aglyph-f7 { color: #9aa5b3; }
   background: transparent; border: 0; border-radius: 8px; padding: 0; cursor: pointer;
 }
 .artifact-icon-btn:hover { background: var(--paper); color: var(--ink); }
-.artifact-heading { flex: 1; min-width: 0; }
-.artifact-title { display: flex; align-items: center; gap: 7px; font-size: var(--fs-ui); font-weight: 600; color: var(--ink); overflow: hidden; white-space: nowrap; }
-.artifact-title span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.artifact-icon-btn:disabled {
+  opacity: 0.35; cursor: default;
+}
+.artifact-icon-btn:disabled:hover { background: transparent; color: var(--muted); }
+.artifact-heading { flex: 1; min-width: 0; display: flex; align-items: center; min-height: 30px; }
+.artifact-title {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 30px;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.artifact-title-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 30px; /* match path / more hit targets for one optical midline */
+}
+.artifact-path-wrap {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+}
+.artifact-path-btn {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+.artifact-path-btn:hover,
+.artifact-path-btn:focus-visible,
+.artifact-path-wrap.is-open .artifact-path-btn {
+  color: var(--ink);
+  background: rgb(var(--ink-rgb) / 0.06);
+}
+/* Interactive path bubble — hover bridge via wrap so pointer can enter the tip. */
+.artifact-path-bubble {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 2px);
+  z-index: 40;
+  max-width: min(420px, 70vw);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #2b2b2b;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.artifact-path-bubble::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: -6px;
+  border: 5px solid transparent;
+  border-bottom-color: #2b2b2b;
+}
+/* Invisible hit strip so the cursor can travel icon → bubble without flicker. */
+.artifact-path-bubble::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -10px;
+  height: 10px;
+}
+.artifact-path-wrap.is-open .artifact-path-bubble {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.artifact-path-link {
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  text-decoration: none;
+}
+.artifact-path-link:hover,
+.artifact-path-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .artifact-sep { color: var(--faint); font-weight: 400; }
 .artifact-path { font-size: var(--fs-meta); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
 .artifact-viewer {
@@ -1893,83 +2139,378 @@ html[data-theme="dark"] .aglyph-f7 { color: #9aa5b3; }
   height: 100%;
   min-height: 0;
 }
-.artifact-tabs {
+.artifact-tabs-row {
+  position: relative;
+  z-index: 12;
   display: flex;
-  align-items: stretch;
-  gap: 4px;
+  align-items: center;
   flex: none;
   min-height: 36px;
-  padding: 6px 10px 0;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--line);
   background: var(--chrome);
+  gap: 4px;
+  /* Let tabs-end tips paint over the head/preview below. */
+  overflow: visible;
+  /* Press+drag must not start a text selection (blue range + I-beam). */
+  user-select: none;
+  -webkit-user-select: none;
+}
+.artifact-tabs-row,
+.artifact-tabs-row * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-user-drag: none;
+}
+.artifact-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  /* Equal squeeze first; once tabs hit min-width, allow horizontal slide. */
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
 .artifact-tabs::-webkit-scrollbar { display: none; }
+.artifact-tabs-end {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  align-self: center;
+}
+.artifact-tabs-stretch {
+  flex: none;
+}
+/*
+  Tip placement by chrome edge (rail is overflow:hidden — tips cannot escape):
+  - top bar / tabs-end  → below, right-anchored (grow left)
+  - bottom canvas tools → above
+  - left edge controls  → tip toward interior (right)
+  - right edge controls → tip toward interior (left)
+*/
+.artifact-tabs-end .artifact-icon-btn[data-tip] {
+  position: relative;
+}
+.artifact-tabs-end .artifact-icon-btn[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 40;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #2b2b2b;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.artifact-tabs-end .artifact-icon-btn[data-tip]::before {
+  content: "";
+  position: absolute;
+  right: 10px;
+  top: calc(100% + 2px);
+  z-index: 40;
+  border: 5px solid transparent;
+  border-bottom-color: #2b2b2b;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.artifact-tabs-end .artifact-icon-btn[data-tip]:hover::after,
+.artifact-tabs-end .artifact-icon-btn[data-tip]:hover::before,
+.artifact-tabs-end .artifact-icon-btn[data-tip]:focus-visible::after,
+.artifact-tabs-end .artifact-icon-btn[data-tip]:focus-visible::before {
+  opacity: 1;
+  visibility: visible;
+}
 .artifact-tab {
   display: inline-flex;
   align-items: center;
-  max-width: 180px;
-  flex: none;
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 8px 8px 0 0;
+  /* Equal share while space allows; stop shrinking at min-width → row scrolls. */
+  flex: 1 1 0;
+  min-width: 88px;
+  max-width: 200px;
+  height: 28px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
   background: transparent;
   color: var(--muted);
+  /* Tabs are click targets, not copyable text — no I-beam / selection flash. */
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
 }
-.artifact-tab.is-active {
-  background: var(--panel);
-  border-color: var(--line);
-  color: var(--ink);
+.artifact-tab,
+.artifact-tab * {
+  cursor: default;
 }
-.artifact-tab-main {
-  display: inline-flex;
+.artifact-tab-panel {
+  flex: 0 1 auto;
+  min-width: 100px;
+  max-width: 160px;
+}
+.artifact-rail-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0;
+  background: var(--canvas);
+}
+/* "+" new-tab home: quick actions + artifacts (not the session rail shell). */
+.artifact-home-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px 24px;
+  background: var(--canvas);
+}
+.artifact-home {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 720px;
+}
+.artifact-home-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.artifact-home-action {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  gap: 10px;
+  width: 100%;
   margin: 0;
-  padding: 7px 4px 7px 10px;
+  padding: 9px 10px;
   border: 0;
+  border-radius: 8px;
   background: transparent;
-  color: inherit;
+  color: var(--ink);
   font: inherit;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-ui);
+  text-align: left;
   cursor: pointer;
 }
-.artifact-tab-name {
+.artifact-home-action svg { color: var(--muted); flex: none; }
+.artifact-home-action:hover:not(:disabled) { background: rgb(var(--ink-rgb) / 0.05); }
+.artifact-home-action:disabled {
+  color: var(--faint);
+  cursor: default;
+  opacity: 0.72;
+}
+.artifact-home-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.artifact-home-section-head:hover { color: var(--ink); background: rgb(var(--ink-rgb) / 0.04); }
+.artifact-home-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0 0;
+}
+.artifact-home-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  margin: 0;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.artifact-home-row:hover { background: rgb(var(--ink-rgb) / 0.05); }
+.artifact-home-row-ico {
+  display: inline-flex;
+  color: var(--muted);
+  flex: none;
+}
+.artifact-home-row-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Narrow rail: zones are just stacked blocks; labels stay hidden. */
+.rail-shell { display: block; }
+.rail-zone-label { display: none; }
+/* Wide session panel (+ tab): env header + status strip + work | access columns. */
+.artifact-rail-panel .rail-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(260px, 0.85fr);
+  grid-template-areas:
+    "env env"
+    "status status"
+    "work access";
+  align-content: start;
+  min-height: 100%;
+}
+.artifact-rail-panel .rail-zone-env { grid-area: env; }
+.artifact-rail-panel .rail-zone-status { grid-area: status; }
+.artifact-rail-panel .rail-zone-work { grid-area: work; }
+.artifact-rail-panel .rail-zone-access { grid-area: access; }
+.artifact-rail-panel .rail-zone-label {
+  display: block;
+  margin: 4px 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.artifact-rail-panel .rail-zone-env {
+  padding: 14px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.artifact-rail-panel .rail-zone-env .rail-env {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 28px;
+  padding: 0;
+  border: 0;
+}
+.artifact-rail-panel .rail-zone-status {
+  padding: 4px 20px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.artifact-rail-panel .rail-zone-status .rail-section {
+  padding: 10px 0;
+}
+.artifact-rail-panel .rail-zone-work,
+.artifact-rail-panel .rail-zone-access {
+  padding: 12px 20px 28px;
+  background: var(--panel);
+  min-height: 100%;
+}
+.artifact-rail-panel .rail-zone-work {
+  border-right: 1px solid var(--line);
+}
+.artifact-rail-panel .rail-zone-access .rail-section:first-child,
+.artifact-rail-panel .rail-zone-access > .rail-section {
+  border-top: 0;
+}
+@media (max-width: 900px) {
+  .artifact-rail-panel .rail-shell {
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      "env"
+      "status"
+      "work"
+      "access";
+  }
+  .artifact-rail-panel .rail-zone-work {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+.artifact-tab:hover {
+  background: rgb(var(--ink-rgb) / 0.04);
+  color: var(--ink);
+}
+/* Active tab: Firefox-style floating pill with a purple→peach gradient stroke. */
+.artifact-tab.is-active {
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  color: var(--ink);
+  background:
+    linear-gradient(var(--panel), var(--panel)) padding-box,
+    linear-gradient(105deg, #8b7cf7 0%, #c4b5fd 42%, #fdba74 72%, #fb923c 100%) border-box;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+}
+html[data-theme="dark"] .artifact-tab.is-active {
+  background:
+    linear-gradient(var(--panel), var(--panel)) padding-box,
+    linear-gradient(105deg, #7c6cf0 0%, #a78bfa 42%, #f0a468 72%, #f59e5b 100%) border-box;
+}
+.artifact-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0 2px 0 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.artifact-tab-main > svg {
+  flex: none;
+}
+.artifact-tab-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  /* Hits go to the tab button — label itself can't start a drag-select. */
+  pointer-events: none;
+  /* Fade at the box edge so short titles stay solid (box is wider than glyphs). */
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 14px), transparent);
+}
 .artifact-tab-close {
   width: 22px;
   height: 22px;
-  margin-right: 4px;
+  margin-right: 3px;
   display: grid;
   place-items: center;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--faint);
-  cursor: pointer;
+  cursor: default;
   flex: none;
+  opacity: 0;
+  pointer-events: none;
 }
 .artifact-tab-close:hover { color: var(--ink); background: rgb(var(--ink-rgb) / 0.06); }
-.artifact-tab-back {
-  margin-left: auto;
-  margin-right: 4px;
-  padding: 0 8px;
-  border: 0;
-  background: transparent;
-  color: var(--faint);
-  font: inherit;
-  font-size: var(--fs-label);
-  cursor: pointer;
-  white-space: nowrap;
+/* Show close when the tab is hovered/focused, or when it is the active tab. */
+.artifact-tab:hover .artifact-tab-close,
+.artifact-tab:focus-within .artifact-tab-close,
+.artifact-tab.is-active .artifact-tab-close {
+  opacity: 1;
+  pointer-events: auto;
 }
-.artifact-tab-back:hover { color: var(--ink); }
 .artifact-head {
+  position: relative;
+  z-index: 11;
   display: flex;
   justify-content: space-between;
   gap: 14px;
@@ -1978,6 +2519,55 @@ html[data-theme="dark"] .aglyph-f7 { color: #9aa5b3; }
   padding: 10px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
+  overflow: visible;
+}
+/* Head actions sit on the top-right edge → tip below, grow left (same chrome as tabs-end). */
+.artifact-head .artifact-icon-btn[data-tip] {
+  position: relative;
+}
+.artifact-head .artifact-icon-btn[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 40;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #2b2b2b;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.artifact-head .artifact-icon-btn[data-tip]::before {
+  content: "";
+  position: absolute;
+  right: 10px;
+  top: calc(100% + 2px);
+  z-index: 40;
+  border: 5px solid transparent;
+  border-bottom-color: #2b2b2b;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.artifact-head .artifact-icon-btn[data-tip]:hover::after,
+.artifact-head .artifact-icon-btn[data-tip]:hover::before,
+.artifact-head .artifact-icon-btn[data-tip]:focus-visible::after,
+.artifact-head .artifact-icon-btn[data-tip]:focus-visible::before {
+  opacity: 1;
+  visibility: visible;
+}
+/* Don't stack tip on top of the open overflow menu. */
+.artifact-menu-wrap:has(.artifact-menu) > .artifact-icon-btn[data-tip]::after,
+.artifact-menu-wrap:has(.artifact-menu) > .artifact-icon-btn[data-tip]::before {
+  opacity: 0 !important;
+  visibility: hidden !important;
 }
 .artifact-preview { min-height: 0; flex: 1; overflow: auto; background: var(--panel); }
 .artifact-preview.is-image {
@@ -1990,12 +2580,70 @@ html[data-theme="dark"] .aglyph-f7 { color: #9aa5b3; }
 .artifact-canvas {
   position: absolute;
   inset: 0;
-  overflow: auto;
+  overflow: hidden;
   background: #eceff3;
-  cursor: grab;
-  overscroll-behavior: contain;
+  /* Prevent native text-selection drag from flashing the I-beam over the canvas. */
+  user-select: none;
+  -webkit-user-select: none;
 }
-.artifact-canvas.is-panning { cursor: grabbing; user-select: none; }
+.artifact-leafer-host {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.artifact-leafer-host,
+.artifact-leafer-host * {
+  -webkit-user-drag: none;
+}
+.artifact-leafer-host .leafer-app-view,
+.artifact-leafer-host .leafer-canvas-view,
+.artifact-leafer-host canvas {
+  width: 100% !important;
+  height: 100% !important;
+}
+/* Fallback when Leafer cursor API has not painted yet (boot / jsdom). */
+.artifact-canvas.mode-browse .artifact-leafer-host { cursor: grab; }
+.artifact-canvas.mode-browse.is-panning .artifact-leafer-host { cursor: crosshair; }
+.artifact-canvas.mode-edit .artifact-leafer-host { cursor: default; }
+.artifact-canvas.mode-paint .artifact-leafer-host { cursor: crosshair; }
+.artifact-mode-switch,
+.artifact-sub-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.artifact-sub-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--line);
+  flex: none;
+}
+.artifact-brush-size {
+  min-width: 28px;
+}
+.artifact-brush-dot {
+  display: block;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
+}
+.artifact-edit-flip-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+.artifact-canvas-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
 .artifact-canvas.has-grid {
   background-color: #eceff3;
   background-image: radial-gradient(circle, #c8ced8 0.9px, transparent 1px);
@@ -2026,38 +2674,47 @@ html[data-theme="dark"] .artifact-canvas.has-grid {
   margin: 36px;
 }
 html[data-theme="dark"] .artifact-board { background: #111317; }
-.artifact-image {
-  max-width: 100%;
-  max-height: 100%;
-  width: auto;
-  height: auto;
-  object-fit: contain;
-  display: block;
-  margin: 0;
-  border-radius: 2px;
-  background: transparent;
+.artifact-canvas-empty { color: var(--faint); }
+.artifact-canvas-meta {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  z-index: 5;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-label);
+  font-variant-numeric: tabular-nums;
   pointer-events: none;
+  box-shadow: 0 6px 18px -14px rgba(0, 0, 0, 0.35);
 }
-.artifact-canvas-empty {
-  display: grid;
-  place-items: center;
-  width: min(240px, 40vw);
-  height: min(180px, 30vh);
-  color: var(--faint);
+.artifact-zoom-100-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
 }
 .artifact-canvas-tools {
   position: absolute;
   right: 14px;
   bottom: 14px;
-  z-index: 3;
+  /* Above Leafer canvas host (z-index:1); tips are children of this stacking context. */
+  z-index: 40;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: calc(100% - 28px);
   padding: 4px;
   border-radius: 10px;
   background: var(--panel);
   border: 1px solid var(--line);
   box-shadow: 0 8px 22px -14px rgba(0, 0, 0, 0.4);
+  /* Tips grow upward; must not clip ::before/::after. */
+  overflow: visible;
+  isolation: isolate;
 }
 .artifact-tool-btn,
 .artifact-zoom-btn {
@@ -2075,13 +2732,48 @@ html[data-theme="dark"] .artifact-board { background: #111317; }
   cursor: pointer;
 }
 .artifact-tool-btn {
+  position: relative;
   width: 30px;
   height: 30px;
+  overflow: visible;
 }
 .artifact-tool-btn:hover,
 .artifact-zoom-btn:hover { color: var(--ink); background: rgb(var(--ink-rgb) / 0.06); }
 .artifact-tool-btn.is-on { color: var(--accent); background: var(--accent-soft); }
-.artifact-zoom-btn { height: 30px; padding: 0 8px; }
+.artifact-zoom-btn { position: relative; height: 30px; padding: 0 8px; overflow: visible; }
+/* Pseudo tips are disabled here — ImageCanvasPreview portals a fixed tip to <body>
+   so Leafer canvas / overflow:hidden ancestors cannot clip or composite over it. */
+.artifact-canvas-tools .artifact-tool-btn[data-tip]::before,
+.artifact-canvas-tools .artifact-tool-btn[data-tip]::after,
+.artifact-canvas-tools .artifact-zoom-btn[data-tip]::before,
+.artifact-canvas-tools .artifact-zoom-btn[data-tip]::after {
+  content: none !important;
+  display: none !important;
+}
+.artifact-canvas-floating-tip {
+  position: fixed;
+  z-index: 10000;
+  transform: translate(-50%, calc(-100% - 8px));
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #2b2b2b;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.45);
+}
+.artifact-canvas-floating-tip::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: #2b2b2b;
+}
 .artifact-zoom-wrap { position: relative; }
 .artifact-zoom-menu {
   position: absolute;
@@ -3577,16 +4269,46 @@ html[data-platform="linux"] ::-webkit-scrollbar-thumb:hover { background-color: 
   vertical-align: 3px;
 }
 
-/* Folder artifact listing (a linked package dir renders as rows, not "not found"). */
-.artifact-folderlist { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; }
+/* Folder browser (Files roots + linked package dirs). */
+.artifact-folder {
+  display: flex; flex-direction: column; min-height: 0; flex: 1;
+}
+.artifact-folder-toolbar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-bottom: 1px solid var(--line); flex-shrink: 0;
+}
+.artifact-folder-crumbs {
+  display: flex; align-items: center; gap: 0; min-width: 0; flex: 1;
+  overflow: hidden; font-size: var(--fs-meta); color: var(--muted);
+}
+.artifact-folder-crumb { display: inline-flex; align-items: center; min-width: 0; }
+.artifact-folder-crumb-sep { margin: 0 3px; color: var(--faint); flex-shrink: 0; }
+.artifact-folder-crumb-btn {
+  border: 0; background: none; padding: 0; cursor: pointer;
+  color: var(--muted); font-size: inherit; max-width: 120px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.artifact-folder-crumb-btn:hover { color: var(--ink); text-decoration: underline; }
+.artifact-folder-crumb-here {
+  color: var(--ink); font-weight: 600; max-width: 160px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.artifact-folder-count {
+  flex-shrink: 0; font-size: var(--fs-label); color: var(--faint); white-space: nowrap;
+}
+.artifact-folderlist {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px;
+  overflow: auto; min-height: 0; flex: 1;
+}
 .artifact-folder-row {
   display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
   padding: 7px 10px; border: 0; border-radius: 8px; background: none; cursor: pointer;
   color: var(--ink); font-size: var(--fs-ui);
 }
 .artifact-folder-row:hover { background: var(--paper); }
+.artifact-folder-row.is-parent { color: var(--muted); }
 .artifact-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.artifact-folder-size { font-size: var(--fs-label); color: var(--faint); }
+.artifact-folder-meta { font-size: var(--fs-label); color: var(--faint); flex-shrink: 0; }
 
 /* ── Agent teams (OPE-96): board rail, expanded overlay, plan gate ─────────── */
 .board-rail { display: flex; flex-direction: column; gap: 2px; }
@@ -4626,13 +5348,13 @@ html[data-theme="dark"] { --bar-model:#4c8dff; --bar-tool:#3fb8ad; --bar-wait:#3
   z-index: 20;
   padding: 5px 9px;
   border-radius: 8px;
-  background: var(--ink);
-  color: var(--canvas);
-  font-size: var(--fs-ui);
+  background: #2b2b2b;
+  color: #fff;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.45);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -4644,8 +5366,8 @@ html[data-theme="dark"] { --bar-model:#4c8dff; --bar-tool:#3fb8ad; --bar-wait:#3
   top: calc(100% + 2px);
   transform: translateX(-50%);
   z-index: 20;
-  border: 4px solid transparent;
-  border-bottom-color: var(--ink);
+  border: 5px solid transparent;
+  border-bottom-color: #2b2b2b;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -4656,6 +5378,78 @@ html[data-theme="dark"] { --bar-model:#4c8dff; --bar-tool:#3fb8ad; --bar-wait:#3
 .turnfoot-ico[data-tip]:focus-visible::before {
   opacity: 1;
   visibility: visible;
+}
+/* Sidebar session delete confirm — popover with left caret (reference: task-delete card). */
+.session-delete-confirm {
+  position: fixed;
+  z-index: 60;
+  width: min(320px, calc(100vw - 24px));
+  padding: 20px 22px 16px;
+  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 32px rgb(0 0 0 / 0.14), 0 2px 8px rgb(0 0 0 / 0.06);
+}
+.session-delete-confirm__caret {
+  position: absolute;
+  left: -6px;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  transform: translateY(-50%) rotate(45deg);
+}
+.session-delete-confirm__caret--right {
+  left: auto;
+  right: -6px;
+  border-left: none;
+  border-bottom: none;
+  border-right: 1px solid var(--line);
+  border-top: 1px solid var(--line);
+}
+.session-delete-confirm__title {
+  font-size: var(--fs-body);
+  font-weight: 650;
+  color: var(--ink);
+  line-height: 1.35;
+  margin: 0 0 8px;
+}
+.session-delete-confirm__body {
+  font-size: var(--fs-ui);
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0 0 18px;
+}
+.session-delete-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.session-delete-confirm__btn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 10px;
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+.session-delete-confirm__btn:hover {
+  border-color: var(--line-strong);
+  background: var(--chrome-hover, var(--paper));
+}
+.session-delete-confirm__btn--danger {
+  border-color: transparent;
+  background: #e35f5f;
+  color: #fff;
+}
+.session-delete-confirm__btn--danger:hover {
+  background: #d95454;
+  border-color: transparent;
 }
 .p3-ratecard { margin-top:8px; max-width:520px; border:1px solid var(--line); border-radius:12px; background:var(--panel); padding:12px 14px; font-size:var(--fs-meta); color:var(--ink); }
 .p3-pill { border:1px solid var(--line); border-radius:999px; padding:2px 10px; background:var(--paper); color:var(--muted); cursor:pointer; font-size:var(--fs-meta); }

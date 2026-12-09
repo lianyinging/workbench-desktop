@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getSessionFooters, putTurnFeedback, type ArtifactInfo } from "../api";
+import { formatMessageTime } from "../formatMessageTime";
 import { formatTokens } from "../usage";
 import { formatDuration } from "./StepsPanel";
 import { footerParts, REASONS, whereKey, type FeedbackWhere, type TurnFeedback, type TurnFooter } from "../obs3";
@@ -68,7 +69,7 @@ export function TurnFooterLine({
   artifacts?: ArtifactInfo[];
   onViewAllArtifacts?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [card, setCard] = useState(false);
   const [where, setWhere] = useState<FeedbackWhere | null>(null);
   const [copied, setCopied] = useState(false);
@@ -97,10 +98,11 @@ export function TurnFooterLine({
   };
 
   const parts = recording ? footerParts(footer) : [];
-  const when = ts ? new Date(ts) : null;
+  // item.ts is epoch seconds (same as BubbleMeta / UserFoot).
+  const when = typeof ts === "number" ? new Date(ts * 1000) : null;
   const clock =
-    when && !Number.isNaN(when.getTime())
-      ? when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    typeof ts === "number" && when && !Number.isNaN(when.getTime())
+      ? formatMessageTime(ts, { locale: i18n.language })
       : null;
 
   return (

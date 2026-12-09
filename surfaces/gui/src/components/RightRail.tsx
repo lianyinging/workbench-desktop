@@ -36,14 +36,18 @@ import { Markdown, OPEN_ARTIFACT_EVENT } from "./Markdown";
 import { ImageCanvasPreview } from "./ImageCanvasPreview";
 import { localizeServerNotice } from "../localizeServerNotice";
 import { isTauri, saveFileAs } from "../tauri";
+import { PaneResizeHandle } from "./PaneResizeHandle";
 // (ContextInfo/SessionUsage power the Context section; see RailContext.tsx.)
 
 const MAX_ARTIFACT_TABS = 8;
+/** Tab opened via "+" — home: quick actions + artifacts list (not the session rail). */
+const RAIL_PANEL_TAB = "__rail_panel__";
 
 type Panel = "context" | "progress" | "trace" | "agents" | "artifacts" | "board" | "journal" | "team" | "files";
 
 // Quiet file-type icons for the artifact list (the colored kind pills read as noisy).
-function kindIcon(kind: string): "file" | "fileCode" | "image" | "table" {
+function kindIcon(kind: string): "file" | "fileCode" | "image" | "table" | "folder" {
+  if (kind === "folder") return "folder";
   if (kind === "image") return "image";
   if (kind === "html" || kind === "code") return "fileCode";
   if (kind === "csv" || kind === "sheet") return "table";
@@ -61,6 +65,32 @@ function kindFromPath(path: string): string {
   if (ext === "pdf") return "pdf";
   if (["py", "js", "ts", "tsx", "jsx", "json", "sh", "css"].includes(ext)) return "code";
   return "text";
+}
+
+function joinArtifactPath(base: string, name: string): string {
+  const trimmed = base.replace(/[/\\]+$/, "");
+  const sep = trimmed.includes("\\") && !trimmed.includes("/") ? "\\" : "/";
+  return `${trimmed}${sep}${name}`;
+}
+
+function parentArtifactPath(path: string): string | null {
+  const trimmed = path.replace(/[/\\]+$/, "");
+  const uni = trimmed.replace(/\\/g, "/");
+  if (!uni || uni === "/") return null;
+  // Windows drive root: C: or C:/
+  if (/^[A-Za-z]:\/?$/.test(uni)) return null;
+  const idx = uni.lastIndexOf("/");
+  if (idx < 0) return null;
+  if (idx === 0) return "/";
+  const parent = uni.slice(0, idx);
+  // Keep original backslash style when the path was Windows-like.
+  if (trimmed.includes("\\") && !trimmed.includes("/")) return parent.replace(/\//g, "\\");
+  return parent;
+}
+
+function sameArtifactPath(a: string, b: string): boolean {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return norm(a) === norm(b);
 }
 
 interface Props {
@@ -207,12 +237,16 @@ export function RightRail({
   // Multi-tab artifact viewer (open several files side-by-side in the rail).
   const [tabs, setTabs] = useState<ArtifactInfo[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
+  const [panelTabOpen, setPanelTabOpen] = useState(false);
   const selected = tabs.find((t) => t.path === activePath) ?? null;
+  const panelActive = panelTabOpen && activePath === RAIL_PANEL_TAB;
   const [content, setContent] = useState<ArtifactContent | null>(null);
   const artifactListRequest = useRef(0);
   const artifactContentRequest = useRef(0);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
+  // Tracks wide preview/panel/team open for edge-triggered onPreviewChange.
+  const prevPreviewOpen = useRef(false);
 
   const openArtifactTab = (artifact: ArtifactInfo) => {
     setTabs((prev) => {
@@ -223,22 +257,64 @@ export function RightRail({
     setActivePath(artifact.path);
   };
 
+  /** Folder browser: change path inside the active tab instead of stacking tabs. */
+  const navigateFolderTab = (fromPath: string, next: ArtifactInfo) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.path === fromPath
+          ? {
+              ...t,
+              path: next.path,
+              abs_path: next.abs_path ?? next.path,
+              name: next.name,
+              kind: next.kind || "folder",
+              browseRoot: next.browseRoot ?? t.browseRoot,
+              origin: next.origin ?? t.origin,
+            }
+          : t,
+      ),
+    );
+    setActivePath(next.path);
+  };
+
   const closeArtifactTab = (path: string) => {
-    setTabs((prev) => {
-      const idx = prev.findIndex((t) => t.path === path);
-      if (idx < 0) return prev;
-      const next = prev.filter((t) => t.path !== path);
-      setActivePath((cur) => {
-        if (cur !== path) return cur;
-        return (next[Math.min(idx, next.length - 1)] ?? null)?.path ?? null;
-      });
-      return next;
+    const idx = tabs.findIndex((t) => t.path === path);
+    if (idx < 0) return;
+    const next = tabs.filter((t) => t.path !== path);
+    setTabs(next);
+    if (next.length === 0) {
+      // Last file tab closed → dismiss wide chrome and collapse the right rail
+      // (do not fall back to the narrow session inspector).
+      setPanelTabOpen(false);
+      setActivePath(null);
+      prevPreviewOpen.current = false;
+      onPreviewChange?.(false);
+      return;
+    }
+    setActivePath((cur) => {
+      if (cur !== path) return cur;
+      return next[Math.min(idx, next.length - 1)].path;
     });
   };
 
   const clearArtifactTabs = () => {
     setTabs([]);
     setActivePath(null);
+    setPanelTabOpen(false);
+  };
+
+  const [accessBoostKey] = useState(0);
+  const openRailPanelTab = () => {
+    setPanelTabOpen(true);
+    setActivePath(RAIL_PANEL_TAB);
+  };
+
+  const closeRailPanelTab = () => {
+    setPanelTabOpen(false);
+    setActivePath((cur) => {
+      if (cur !== RAIL_PANEL_TAB) return cur;
+      return tabs.length ? tabs[tabs.length - 1].path : null;
+    });
   };
 
   // Every refresh owns a monotonically increasing request id. Session switches, live refreshes,
@@ -298,6 +374,15 @@ export function RightRail({
     if (!active) return;
     getRoots(sessionId).then(setRootDirs).catch(() => setRootDirs([]));
   }, [active, sessionId, refreshKey]);
+  // Access / AddFolderForm mutations broadcast this; keep the Files section in sync.
+  useEffect(() => {
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent).detail !== sessionId) return;
+      getRoots(sessionId).then(setRootDirs).catch(() => setRootDirs([]));
+    };
+    window.addEventListener("coworker:roots-changed", onChanged);
+    return () => window.removeEventListener("coworker:roots-changed", onChanged);
+  }, [sessionId]);
 
   // Async subagents (OPE-257): the registry view, refetched on every agent_task event.
   const [agentTasks, setAgentTasks] = useState<AgentTaskInfo[]>([]);
@@ -328,18 +413,18 @@ export function RightRail({
     };
   }, [selected?.path, sessionId]);
 
-  // Notify the app when a preview opens/closes (drives the left-nav auto-collapse).
+  // Notify the app when a preview opens/closes (drives nav collapse + rail hide).
   // Edge-triggered on the ACTUAL transition — a callback-identity change must never
   // replay "open" while the viewer sits open (that re-collapsed a nav the user had
-  // just expanded; owner-hit 2026-08-21).
-  const prevPreviewOpen = useRef(false);
+  // just expanded; owner-hit 2026-08-21). Last-file close also calls this sync in
+  // closeArtifactTab so the session inspector never flashes before hide.
   useEffect(() => {
-    const open = !!selected || !!teamView;
+    const open = !!selected || panelActive || !!teamView;
     if (open !== prevPreviewOpen.current) {
       prevPreviewOpen.current = open;
       onPreviewChange?.(open);
     }
-  }, [!!selected, !!teamView, onPreviewChange]);
+  }, [!!selected, panelActive, !!teamView, onPreviewChange]);
   useEffect(() => {
     if (teamView) {
       clearArtifactTabs();
@@ -402,339 +487,304 @@ export function RightRail({
     return () => window.removeEventListener(OPEN_ARTIFACT_EVENT, onOpen);
   }, [sessionId, artifacts]);
 
-  if (!active) return null;
+  // Glance rows only when they carry signal — default "本机" / "临时文件夹" omit.
+  const showEnvMachine = Boolean(machineName) || machineOffline;
+  const showEnvFolder = Boolean(workspace) && !scratchPrimary;
+  const showEnvSandbox = Boolean(sandbox && sandbox.state !== "off");
+  const showEnv = showEnvMachine || showEnvFolder || showEnvSandbox;
 
-  return (
-    <RailStretchContext.Provider value={stretch}>
-    <aside className={"right-rail" + (selected || teamView ? " artifact-mode" : "") + ((selected || teamView) && stretch.stretched ? " stretched" : "")}>
-      {teamView && !stretch.stretched && <div className="team-resize-handle" role="separator" aria-label={t("teamview.resize")} aria-orientation="vertical" tabIndex={0}
-        onKeyDown={e => { if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return; e.preventDefault(); const width = e.currentTarget.parentElement!.getBoundingClientRect().width + (e.key === "ArrowLeft" ? 32 : -32); document.documentElement.style.setProperty("--team-rail-w", Math.min(window.innerWidth * .75, Math.max(320, width)) + "px"); }}
-        onPointerDown={e => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); }}
-        onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) document.documentElement.style.setProperty("--team-rail-w", Math.min(window.innerWidth * .75, Math.max(320, window.innerWidth - e.clientX)) + "px"); }}
-        onPointerUp={e => e.currentTarget.releasePointerCapture(e.pointerId)} />}
-      {teamView ? teamView :
-      selected ? (
-        <ArtifactViewer
-          sessionId={sessionId}
-          tabs={tabs}
-          artifact={selected}
-          content={content}
-          onReload={reloadSelected}
-          onSelectTab={setActivePath}
-          onCloseTab={closeArtifactTab}
-          onBack={clearArtifactTabs}
-          onOpenEntry={(path) =>
-            openArtifactTab({
-              path,
-              name: path.split("/").pop() || path,
-              kind: kindFromPath(path),
-              size: 0,
-              modified_at: 0,
-              origin: selected?.origin,
-            })
-          }
-        />
-      ) : (
-        <>
-          {/* Environment: where this session runs — machine, folder+branch, sandbox.
-              Identity at a glance, not config: Access stays the config surface (§32). */}
-          <div className="rail-env" data-testid="rail-env">
-            <div className="rail-env-row">
-              <Icon name="monitor" size={15} />
-              <span className="rail-env-main">{machineName || t("rail.env_this_machine")}</span>
-              {machineOffline && <span className="rail-env-tag">{t("rail.env_offline")}</span>}
-            </div>
-            <div className="rail-env-row" title={scratchPrimary ? undefined : workspace}>
-              <Icon name="folder" size={15} />
-              <span className="rail-env-main">
-                {scratchPrimary || !workspace
-                  ? t("root.temporary_space")
-                  : workspace.split("/").pop() || workspace}
-              </span>
-              {!scratchPrimary && branch && (
-                <span className="rail-env-sub">
-                  <Icon name="branch" size={12} /> {branch}
+  const railSections = (
+        <div className="rail-shell" data-testid="rail-shell">
+          {showEnv && (
+          <header className="rail-zone rail-zone-env">
+            <div className="rail-env" data-testid="rail-env">
+              {showEnvMachine && (
+              <div className="rail-env-row">
+                <Icon name="monitor" size={15} />
+                <span className="rail-env-main">{machineName || t("rail.env_this_machine")}</span>
+                {machineOffline && <span className="rail-env-tag">{t("rail.env_offline")}</span>}
+              </div>
+              )}
+              {showEnvFolder && (
+              <div className="rail-env-row" title={workspace}>
+                <Icon name="folder" size={15} />
+                <span className="rail-env-main">
+                  {workspace.split("/").pop() || workspace}
                 </span>
+                {branch && (
+                  <span className="rail-env-sub">
+                    <Icon name="branch" size={12} /> {branch}
+                  </span>
+                )}
+              </div>
+              )}
+              {showEnvSandbox && sandbox && (
+                <button
+                  className="rail-env-row rail-env-btn"
+                  data-testid="rail-env-sandbox"
+                  onClick={onOpenSandboxSettings}
+                  title={t("rail.env_sandbox_open")}
+                >
+                  <Icon name="shield" size={15} />
+                  <span className="rail-env-main">
+                    {sandbox.state !== "sandboxed"
+                      ? t("rail.env_not_sandboxed")
+                      : sandbox.provider
+                        ? t("rail.env_sandboxed", { provider: sandbox.provider })
+                        : t("rail.env_sandboxed_plain")}
+                  </span>
+                  <span className={"rail-env-dot " + (sandbox.state === "sandboxed" ? "ok" : "warn")} />
+                </button>
               )}
             </div>
-            {sandbox && sandbox.state !== "off" && (
-              <button
-                className="rail-env-row rail-env-btn"
-                data-testid="rail-env-sandbox"
-                onClick={onOpenSandboxSettings}
-                title={t("rail.env_sandbox_open")}
+          </header>
+          )}
+
+          {/* Zone: session status (context / progress / trace / agents / board / team). */}
+          <div className="rail-zone rail-zone-status">
+            {context && (
+              <RailSection
+                title={t("rail.context_title")}
+                summary={<ContextSummary info={context} />}
+                open={open.context}
+                onToggle={() => setOpen({ ...open, context: !open.context })}
               >
-                <Icon name="shield" size={15} />
-                <span className="rail-env-main">
-                  {sandbox.state !== "sandboxed"
-                    ? t("rail.env_not_sandboxed")
-                    : sandbox.provider
-                      ? t("rail.env_sandboxed", { provider: sandbox.provider })
-                      : t("rail.env_sandboxed_plain")}
-                </span>
-                <span className={"rail-env-dot " + (sandbox.state === "sandboxed" ? "ok" : "warn")} />
-              </button>
+                <ContextPanel info={context} usage={sessionUsage} />
+              </RailSection>
+            )}
+
+            {!isLead && (
+              <RailSection
+                title={t("rail.progress_title")}
+                summary={
+                  running
+                    ? t("rail.sum_working")
+                    : todo.length
+                      ? t("rail.sum_done_of", { done: todo.filter((i) => i.status === "done").length, total: todo.length })
+                      : undefined
+                }
+                open={open.progress}
+                onToggle={() => setOpen({ ...open, progress: !open.progress })}
+              >
+                <ProgressSummary running={running} toolNames={toolNames} todo={todo} />
+              </RailSection>
+            )}
+
+            {traceRows.length > 0 && onOpenTrace && (() => {
+              const issues = traceRows.reduce((n, r) => n + r.issues, 0);
+              return (
+                <RailSection
+                  title={t("rail.trace_title")}
+                  summary={
+                    t("rail.trace_turns", { count: traceRows.length }) +
+                    (issues ? " · " + t("rail.trace_issues", { count: issues }) : "")
+                  }
+                  summaryAttention={issues > 0}
+                  open={open.trace}
+                  onToggle={() => setOpen({ ...open, trace: !open.trace })}
+                >
+                  <TraceIndex rows={traceRows} onPick={onOpenTrace} testId="rail-trace" />
+                </RailSection>
+              );
+            })()}
+
+            {agentTasks.length > 0 && (() => {
+              const act = agentTasks.filter((a) => a.status === "running").length;
+              const waiting = agentTasks.filter((a) => a.status === "waiting").length;
+              const rest = agentTasks.length - act - waiting;
+              const parts = [
+                waiting ? t("rail.agents_waiting", { count: waiting }) : "",
+                act ? t("rail.agents_running", { count: act }) : "",
+                rest ? t("rail.agents_done", { count: rest }) : "",
+              ].filter(Boolean);
+              const live = agentTasks.filter((a) => a.status === "running" || a.status === "waiting");
+              const compress = agentTasks.length > 10;
+              const rows = compress ? live : agentTasks;
+              const grid = compress ? agentTasks.filter((a) => !live.includes(a)) : [];
+              const statusLine = (a: AgentTaskInfo) =>
+                a.status === "waiting"
+                  ? t("rail.agent_waiting")
+                  : a.status === "running"
+                    ? t("rail.agent_running")
+                    : a.status === "error"
+                      ? t("rail.agent_error")
+                      : a.status === "canceled"
+                        ? t("rail.agent_canceled")
+                        : relativeTime(a.finished || a.created, t);
+              return (
+                <RailSection
+                  title={t("rail.agents_title")}
+                  summary={
+                    <>
+                      <span className="agent-chips" data-testid="agent-chips">
+                        {agentTasks.slice(0, 5).map((a) => (
+                          <AgentGlyph key={a.id} seed={a.icon_seed ?? 0} size={14} />
+                        ))}
+                      </span>
+                      {parts.join(" · ")}
+                    </>
+                  }
+                  summaryAttention={waiting > 0}
+                  open={open.agents}
+                  onToggle={() => setOpen({ ...open, agents: !open.agents })}
+                >
+                  <div className="agent-list" data-testid="agent-tasks">
+                    {rows.map((a) => (
+                      <div className="agent-row" key={a.id} title={a.task}>
+                        <AgentGlyph seed={a.icon_seed ?? 0} size={18} />
+                        <span className="agent-label">
+                          <span className="agent-name">{a.label}</span>
+                          <span className={"agent-sub" + (a.status === "waiting" ? " attention" : "")}>
+                            {statusLine(a)}
+                          </span>
+                        </span>
+                        <span className={"agent-dot " + a.status} />
+                      </div>
+                    ))}
+                    {grid.length > 0 && (
+                      <div className="agent-grid" data-testid="agent-grid">
+                        {grid.map((a) => (
+                          <span key={a.id} className="agent-grid-item" title={`${a.label} · ${statusLine(a)}`}>
+                            <AgentGlyph seed={a.icon_seed ?? 0} size={17} />
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </RailSection>
+              );
+            })()}
+
+            {!isLead && board?.space && (() => {
+              const attention = board.items.filter((i) => i.state === "blocked" || i.state === "review").length;
+              const active = board.items.filter((i) => i.state === "open" || i.state === "in_progress").length;
+              return <RailSection title={t("rail.board_title")} open={open.board}
+                summary={attention ? t("rail.sum_board_attention", { count: attention }) : active ? t("rail.sum_board_open", { count: active }) : undefined}
+                summaryAttention={attention > 0}
+                onToggle={() => setOpen({ ...open, board: !open.board })}
+                action={<button className="rail-mini-btn" data-testid="board-expand" onClick={onExpandBoard} title={t("rail.board_expand")}><Icon name="panelOpen" size={13} /></button>}>
+                <BoardSection board={board} onExpand={() => onExpandBoard?.()} onOpenItem={onOpenBoardItem} />
+              </RailSection>;
+            })()}
+
+            {teamMembers.length > 0 && <TeamRail key={sessionId} leadSessionId={sessionId} members={teamMembers} summary={teamSummary}
+              open={open.team} onToggle={() => setOpen({ ...open, team: !open.team })}
+              usage={teamUsage} machine={teamMachine} chatEnabled={teamChatEnabled} unread={teamChatUnread}
+              onChat={onOpenTeamChat} onWorker={onOpenWorker} onTeam={onOpenTeamView} onWorkers={onOpenWorkers} />}
+
+            {board?.space && journal.length > 0 && (
+              <RailSection
+                title={t("rail.journal_title")}
+                summary={String(journal.length)}
+                open={open.journal}
+                onToggle={() => setOpen({ ...open, journal: !open.journal })}
+              >
+                <div className="journal-list" data-testid="journal-list">
+                  {journal.map((c) => (
+                    <div className="journal-row" key={c.case}>
+                      <Icon name="file" size={13} />
+                      <span className="journal-case">{c.case}</span>
+                      <span className="journal-count">{t("rail.journal_entries", { count: c.entries })}</span>
+                    </div>
+                  ))}
+                </div>
+              </RailSection>
             )}
           </div>
 
-          {/* Context (FB-015): how full the window is. The header carries the value;
-              the composer's ring (UX-048) stays the always-on glance. */}
-          {context && (
+          {/* Zone: work results (artifacts + files) — left column in the wide panel. */}
+          <div className="rail-zone rail-zone-work">
+            <div className="rail-zone-label">{t("rail.zone_work")}</div>
+            {showArtifacts && (
             <RailSection
-              title={t("rail.context_title")}
-              summary={<ContextSummary info={context} />}
-              open={open.context}
-              onToggle={() => setOpen({ ...open, context: !open.context })}
-            >
-              <ContextPanel info={context} usage={sessionUsage} />
-            </RailSection>
-          )}
-
-          {/* Leads carry no Progress panel — the board IS the lead's progress surface. */}
-          {!isLead && (
-            <RailSection
-              title={t("rail.progress_title")}
-              summary={
-                running
-                  ? t("rail.sum_working")
-                  : todo.length
-                    ? t("rail.sum_done_of", { done: todo.filter((i) => i.status === "done").length, total: todo.length })
-                    : undefined
+              title={t("rail.artifacts_title")}
+              summary={artifacts.length ? String(artifacts.length) : undefined}
+              open={open.artifacts}
+              onToggle={() => setOpen({ ...open, artifacts: !open.artifacts })}
+              action={
+                <>
+                  {artifacts.length > 0 && (
+                    <button
+                      className="rail-mini-btn"
+                      onClick={(e) => { e.stopPropagation(); revealArtifact(sessionId, artifacts[0].path, "reveal"); }}
+                      title={t("rail.show_folder")}
+                    >
+                      <Icon name="folder" size={13} />
+                    </button>
+                  )}
+                  <button className="rail-mini-btn" onClick={(e) => { e.stopPropagation(); refreshArtifacts(); }} title={t("rail.refresh")}><Icon name="refresh" size={13} /></button>
+                </>
               }
-              open={open.progress}
-              onToggle={() => setOpen({ ...open, progress: !open.progress })}
             >
-              <ProgressSummary running={running} toolNames={toolNames} todo={todo} />
+              {artifacts.length === 0 ? (
+                <div className="rail-muted">{t("rail.artifacts_empty")}</div>
+              ) : (
+                <div className="artifact-list">
+                  {artifacts.slice(0, 16).map((a) => (
+                    <button className="artifact-row" key={a.path} onClick={() => openArtifactTab(a)}>
+                      <span className="artifact-ico" title={a.kind}>
+                        <Icon name={kindIcon(a.kind)} size={17} />
+                      </span>
+                      <span className="artifact-name">
+                        {a.name}
+                        <span className="artifact-row-meta">{formatBytes(a.size)} · {formatTime(a.modified_at)}</span>
+                      </span>
+                      <span className="artifact-open">{t("rail.open")}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </RailSection>
-          )}
+            )}
 
-          {/* UX-060: the trace index — the one way into the trace from the rail. A row per
-              message of yours; the header counts turns and issues. Nothing before the
-              first message. */}
-          {traceRows.length > 0 && onOpenTrace && (() => {
-            const issues = traceRows.reduce((n, r) => n + r.issues, 0);
-            return (
+            {rootDirs.length > 0 && (
               <RailSection
-                title={t("rail.trace_title")}
-                summary={
-                  t("rail.trace_turns", { count: traceRows.length }) +
-                  (issues ? " · " + t("rail.trace_issues", { count: issues }) : "")
-                }
-                summaryAttention={issues > 0}
-                open={open.trace}
-                onToggle={() => setOpen({ ...open, trace: !open.trace })}
+                title={t("rail.crumb_files")}
+                summary={String(rootDirs.length)}
+                open={open.files}
+                onToggle={() => setOpen({ ...open, files: !open.files })}
               >
-                <TraceIndex rows={traceRows} onPick={onOpenTrace} testId="rail-trace" />
-              </RailSection>
-            );
-          })()}
-
-          {/* Async subagents (OPE-257): active runs + done history, zero chrome when
-              none ever ran. Amber only while one waits on an approval. */}
-          {agentTasks.length > 0 && (() => {
-            const act = agentTasks.filter((a) => a.status === "running").length;
-            const waiting = agentTasks.filter((a) => a.status === "waiting").length;
-            const rest = agentTasks.length - act - waiting;
-            const parts = [
-              waiting ? t("rail.agents_waiting", { count: waiting }) : "",
-              act ? t("rail.agents_running", { count: act }) : "",
-              rest ? t("rail.agents_done", { count: rest }) : "",
-            ].filter(Boolean);
-            // Owner ruling 2026-11-07: ten or fewer = a row each; past ten the LIVE
-            // runs keep full rows (those you need to read) and only the done history
-            // compresses into the glyph grid, labels on hover.
-            const live = agentTasks.filter((a) => a.status === "running" || a.status === "waiting");
-            const compress = agentTasks.length > 10;
-            const rows = compress ? live : agentTasks;
-            const grid = compress ? agentTasks.filter((a) => !live.includes(a)) : [];
-            const statusLine = (a: AgentTaskInfo) =>
-              a.status === "waiting"
-                ? t("rail.agent_waiting")
-                : a.status === "running"
-                  ? t("rail.agent_running")
-                  : a.status === "error"
-                    ? t("rail.agent_error")
-                    : a.status === "canceled"
-                      ? t("rail.agent_canceled")
-                      : relativeTime(a.finished || a.created, t);
-            return (
-              <RailSection
-                title={t("rail.agents_title")}
-                summary={
-                  <>
-                    <span className="agent-chips" data-testid="agent-chips">
-                      {agentTasks.slice(0, 5).map((a) => (
-                        <AgentGlyph key={a.id} seed={a.icon_seed ?? 0} size={14} />
-                      ))}
-                    </span>
-                    {parts.join(" · ")}
-                  </>
-                }
-                summaryAttention={waiting > 0}
-                open={open.agents}
-                onToggle={() => setOpen({ ...open, agents: !open.agents })}
-              >
-                <div className="agent-list" data-testid="agent-tasks">
-                  {rows.map((a) => (
-                    <div className="agent-row" key={a.id} title={a.task}>
-                      <AgentGlyph seed={a.icon_seed ?? 0} size={18} />
-                      <span className="agent-label">
-                        <span className="agent-name">{a.label}</span>
-                        <span className={"agent-sub" + (a.status === "waiting" ? " attention" : "")}>
-                          {statusLine(a)}
+                <div className="artifact-list" data-testid="files-roots">
+                  {rootDirs.map((r) => (
+                    <button
+                      className="artifact-row"
+                      key={r.path}
+                      data-testid="files-root-row"
+                      onClick={() =>
+                        openArtifactTab({
+                          path: r.path,
+                          abs_path: r.path,
+                          name: r.label || r.path.split("/").pop() || r.path,
+                          kind: "folder",
+                          size: 0,
+                          modified_at: 0,
+                          origin: "files",
+                          browseRoot: r.path,
+                        })
+                      }
+                      title={r.path}
+                    >
+                      <span className="artifact-ico">
+                        <Icon name="folder" size={17} />
+                      </span>
+                      <span className="artifact-name">
+                        {r.label || r.path.split("/").pop() || r.path}
+                        <span className="artifact-row-meta">
+                          {r.writable ? t("rail.root_read_write") : t("rail.root_read_only")}
+                          {!r.exists ? ` · ${t("root.missing")}` : ""}
                         </span>
                       </span>
-                      <span className={"agent-dot " + a.status} />
-                    </div>
+                      <span className="artifact-open">{t("rail.browse")}</span>
+                    </button>
                   ))}
-                  {grid.length > 0 && (
-                    <div className="agent-grid" data-testid="agent-grid">
-                      {grid.map((a) => (
-                        <span key={a.id} className="agent-grid-item" title={`${a.label} · ${statusLine(a)}`}>
-                          <AgentGlyph seed={a.icon_seed ?? 0} size={17} />
-                        </span>
-                      ))}
-                    </div>
-                  )}
                 </div>
               </RailSection>
-            );
-          })()}
-
-          {/* Standalone boards have no team icon. Keep their existing entry point;
-              staffed leads use the quick look and Team View instead. */}
-          {!isLead && board?.space && (() => {
-            const attention = board.items.filter((i) => i.state === "blocked" || i.state === "review").length;
-            const active = board.items.filter((i) => i.state === "open" || i.state === "in_progress").length;
-            return <RailSection title={t("rail.board_title")} open={open.board}
-              summary={attention ? t("rail.sum_board_attention", { count: attention }) : active ? t("rail.sum_board_open", { count: active }) : undefined}
-              summaryAttention={attention > 0}
-              onToggle={() => setOpen({ ...open, board: !open.board })}
-              action={<button className="rail-mini-btn" data-testid="board-expand" onClick={onExpandBoard} title={t("rail.board_expand")}><Icon name="panelOpen" size={13} /></button>}>
-              <BoardSection board={board} onExpand={() => onExpandBoard?.()} onOpenItem={onOpenBoardItem} />
-            </RailSection>;
-          })()}
-
-          {/* The team panel: who's working, on what, and the way into their sessions —
-              the altitude-3 escape hatch, moved here from the sidebar (RECENT keeps ONE
-              entry per team: the lead). */}
-          {teamMembers.length > 0 && <TeamRail key={sessionId} leadSessionId={sessionId} members={teamMembers} summary={teamSummary}
-            open={open.team} onToggle={() => setOpen({ ...open, team: !open.team })}
-            usage={teamUsage} machine={teamMachine} chatEnabled={teamChatEnabled} unread={teamChatUnread}
-            onChat={onOpenTeamChat} onWorker={onOpenWorker} onTeam={onOpenTeamView} onWorkers={onOpenWorkers} />}
-
-          {showArtifacts && (
-          <RailSection
-            title={t("rail.artifacts_title")}
-            summary={artifacts.length ? String(artifacts.length) : undefined}
-            open={open.artifacts}
-            onToggle={() => setOpen({ ...open, artifacts: !open.artifacts })}
-            action={
-              <>
-                {artifacts.length > 0 && (
-                  <button
-                    className="rail-mini-btn"
-                    onClick={(e) => { e.stopPropagation(); revealArtifact(sessionId, artifacts[0].path, "reveal"); }}
-                    title={t("rail.show_folder")}
-                  >
-                    <Icon name="folder" size={13} />
-                  </button>
-                )}
-                <button className="rail-mini-btn" onClick={(e) => { e.stopPropagation(); refreshArtifacts(); }} title={t("rail.refresh")}><Icon name="refresh" size={13} /></button>
-              </>
-            }
-          >
-            {artifacts.length === 0 ? (
-              <div className="rail-muted">{t("rail.artifacts_empty")}</div>
-            ) : (
-              <div className="artifact-list">
-                {artifacts.slice(0, 16).map((a) => (
-                  <button className="artifact-row" key={a.path} onClick={() => openArtifactTab(a)}>
-                    <span className="artifact-ico" title={a.kind}>
-                      <Icon name={kindIcon(a.kind)} size={17} />
-                    </span>
-                    <span className="artifact-name">
-                      {a.name}
-                      <span className="artifact-row-meta">{formatBytes(a.size)} · {formatTime(a.modified_at)}</span>
-                    </span>
-                    <span className="artifact-open">{t("rail.open")}</span>
-                  </button>
-                ))}
-              </div>
             )}
-          </RailSection>
-          )}
+          </div>
 
-          {/* The More fold is gone (owner call 2026-08-20): every section lists flat,
-              collapsed by default — with Files added, one extra click hid half the
-              drawer for no gain. */}
-          {board?.space && journal.length > 0 && (
-            <RailSection
-              title={t("rail.journal_title")}
-              summary={String(journal.length)}
-              open={open.journal}
-              onToggle={() => setOpen({ ...open, journal: !open.journal })}
-            >
-              <div className="journal-list" data-testid="journal-list">
-                {journal.map((c) => (
-                  <div className="journal-row" key={c.case}>
-                    <Icon name="file" size={13} />
-                    <span className="journal-case">{c.case}</span>
-                    <span className="journal-count">{t("rail.journal_entries", { count: c.entries })}</span>
-                  </div>
-                ))}
-              </div>
-            </RailSection>
-          )}
-          {/* UX-037: Files — an explorer over the session's roots. Each root opens in
-              the artifact viewer, whose folder listings already click through; the
-              Artifacts section stays the curated scratch-only surface. */}
-          {rootDirs.length > 0 && (
-            <RailSection
-              title={t("rail.crumb_files")}
-              summary={String(rootDirs.length)}
-              open={open.files}
-              onToggle={() => setOpen({ ...open, files: !open.files })}
-            >
-              <div className="artifact-list" data-testid="files-roots">
-                {rootDirs.map((r) => (
-                  <button
-                    className="artifact-row"
-                    key={r.path}
-                    data-testid="files-root-row"
-                    onClick={() =>
-                      openArtifactTab({
-                        path: r.path,
-                        abs_path: r.path,
-                        name: r.label || r.path.split("/").pop() || r.path,
-                        kind: "folder",
-                        size: 0,
-                        modified_at: 0,
-                        origin: "files",
-                      })
-                    }
-                    title={r.path}
-                  >
-                    <span className="artifact-ico">
-                      <Icon name="folder" size={17} />
-                    </span>
-                    <span className="artifact-name">
-                      {r.label || r.path.split("/").pop() || r.path}
-                      <span className="artifact-row-meta">
-                        {r.writable ? t("rail.root_read_write") : t("rail.root_read_only")}
-                        {!r.exists ? ` · ${t("root.missing")}` : ""}
-                      </span>
-                    </span>
-                    <span className="artifact-open">{t("rail.browse")}</span>
-                  </button>
-                ))}
-              </div>
-            </RailSection>
-          )}
-
-          {/* §32: Access — the former Session-settings drawer, one section among peers.
-              key: its data ownership resets with the conversation, like the old row did. */}
-          <div>
+          {/* Zone: permissions / access — right column in the wide panel. */}
+          <div className="rail-zone rail-zone-access">
+            <div className="rail-zone-label">{t("rail.zone_access")}</div>
             <AccessSection
               key={sessionId}
               sessionId={sessionId}
@@ -743,14 +793,95 @@ export function RightRail({
               workspace={workspace}
               branch={branch}
               scratchPrimary={scratchPrimary}
-              openKey={openAccessKey}
+              openKey={openAccessKey + accessBoostKey}
               onOpenIntegrations={onOpenIntegrations}
               sandbox={sandbox}
               onSandbox={onSandbox}
               onOpenSandboxSettings={onOpenSandboxSettings}
             />
           </div>
-        </>
+        </div>
+  );
+
+  if (!active) return null;
+
+  return (
+    <RailStretchContext.Provider value={stretch}>
+    <aside className={"right-rail" + (selected || panelActive || teamView ? " artifact-mode" : "") + ((selected || panelActive || teamView) && stretch.stretched ? " stretched" : "")}>
+      {teamView && !stretch.stretched && <div className="team-resize-handle" role="separator" aria-label={t("teamview.resize")} aria-orientation="vertical" tabIndex={0}
+        onKeyDown={e => { if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return; e.preventDefault(); const width = e.currentTarget.parentElement!.getBoundingClientRect().width + (e.key === "ArrowLeft" ? 32 : -32); document.documentElement.style.setProperty("--team-rail-w", Math.min(window.innerWidth * .75, Math.max(320, width)) + "px"); }}
+        onPointerDown={e => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); }}
+        onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) document.documentElement.style.setProperty("--team-rail-w", Math.min(window.innerWidth * .75, Math.max(320, window.innerWidth - e.clientX)) + "px"); }}
+        onPointerUp={e => e.currentTarget.releasePointerCapture(e.pointerId)} />}
+      {!teamView && !stretch.stretched && (
+        <PaneResizeHandle
+          edge={selected || panelActive ? "artifact-rail" : "rail"}
+          label={selected || panelActive ? t("topbar.resize_artifact_panel") : t("topbar.resize_side_panel")}
+        />
+      )}
+      {teamView ? teamView :
+      selected || panelActive ? (
+        <ArtifactViewer
+          sessionId={sessionId}
+          tabs={tabs}
+          panelActive={panelActive}
+          panelOpen={panelTabOpen}
+          panelLabel={t("rail.new_tab")}
+          panel={
+            <ArtifactHomePanel
+              sessionId={sessionId}
+              artifacts={artifacts}
+              onOpenArtifact={openArtifactTab}
+            />
+          }
+          artifact={selected}
+          content={content}
+          onReload={reloadSelected}
+          onSelectTab={setActivePath}
+          onOpenPanel={openRailPanelTab}
+          onClosePanel={closeRailPanelTab}
+          onCloseTab={closeArtifactTab}
+          onOpenEntry={(path, opts) => {
+            const name = path.split(/[/\\]/).pop() || path;
+            if (opts?.dir && selected) {
+              navigateFolderTab(selected.path, {
+                path,
+                abs_path: path,
+                name,
+                kind: "folder",
+                size: 0,
+                modified_at: 0,
+                origin: selected.origin,
+                browseRoot: selected.browseRoot,
+              });
+              return;
+            }
+            openArtifactTab({
+              path,
+              name,
+              kind: kindFromPath(path),
+              size: 0,
+              modified_at: 0,
+              origin: selected?.origin,
+            });
+          }}
+          onNavigateFolder={(path) => {
+            if (!selected) return;
+            const name = path.split(/[/\\]/).pop() || path;
+            navigateFolderTab(selected.path, {
+              path,
+              abs_path: path,
+              name,
+              kind: "folder",
+              size: 0,
+              modified_at: 0,
+              origin: selected.origin,
+              browseRoot: selected.browseRoot,
+            });
+          }}
+        />
+      ) : (
+        railSections
       )}
     </aside>
     </RailStretchContext.Provider>
@@ -849,35 +980,305 @@ function sandboxHtml(html: string): string {
   return ARTIFACT_CSP + html;
 }
 
+/** "+" home tab: quick actions + artifacts list (Cursor-style), not the session rail. */
+function ArtifactHomePanel({
+  sessionId,
+  artifacts,
+  onOpenArtifact,
+}: {
+  sessionId: string;
+  artifacts: ArtifactInfo[];
+  onOpenArtifact: (a: ArtifactInfo) => void;
+}) {
+  const { t } = useTranslation();
+  const [listOpen, setListOpen] = useState(true);
+
+  const openBrowser = () => {
+    const target =
+      artifacts.find((a) => a.kind === "html") ||
+      artifacts.find((a) => a.kind === "image") ||
+      artifacts[0];
+    if (target) void revealArtifact(sessionId, target.path, "open");
+  };
+
+  const viewFolder = () => {
+    if (artifacts[0]) void revealArtifact(sessionId, artifacts[0].path, "reveal");
+  };
+
+  const actions: {
+    id: string;
+    icon: "panelOpen" | "folder" | "branch" | "code";
+    label: string;
+    onClick?: () => void;
+    disabled?: boolean;
+  }[] = [
+    {
+      id: "browser",
+      icon: "panelOpen",
+      label: t("rail.home_open_browser"),
+      onClick: openBrowser,
+      disabled: artifacts.length === 0,
+    },
+    {
+      id: "folder",
+      icon: "folder",
+      label: t("rail.home_view_folder"),
+      onClick: viewFolder,
+      disabled: artifacts.length === 0,
+    },
+    {
+      id: "changes",
+      icon: "branch",
+      label: t("rail.home_view_changes"),
+      disabled: true,
+    },
+    {
+      id: "terminal",
+      icon: "code",
+      label: t("rail.home_open_terminal"),
+      disabled: true,
+    },
+  ];
+
+  return (
+    <div className="artifact-home" data-testid="artifact-home">
+      <div className="artifact-home-actions" role="list">
+        {actions.map((a) => (
+          <button
+            key={a.id}
+            type="button"
+            role="listitem"
+            className="artifact-home-action"
+            data-testid={`artifact-home-action-${a.id}`}
+            disabled={a.disabled}
+            title={a.disabled ? t("rail.home_unavailable") : a.label}
+            onClick={() => a.onClick?.()}
+          >
+            <Icon name={a.icon} size={16} />
+            <span>{a.label}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="artifact-home-section">
+        <button
+          type="button"
+          className="artifact-home-section-head"
+          data-testid="artifact-home-artifacts-toggle"
+          aria-expanded={listOpen}
+          onClick={() => setListOpen((v) => !v)}
+        >
+          <Icon name={listOpen ? "chevronDown" : "chevronRight"} size={14} />
+          <span>
+            {t("rail.home_artifacts")}
+            {artifacts.length ? ` (${artifacts.length})` : ""}
+          </span>
+        </button>
+        {listOpen && (
+          <div className="artifact-home-list" data-testid="artifact-home-list">
+            {artifacts.length === 0 ? (
+              <div className="rail-muted">{t("rail.home_artifacts_empty")}</div>
+            ) : (
+              artifacts.map((a) => (
+                <button
+                  key={a.path}
+                  type="button"
+                  className="artifact-home-row"
+                  onClick={() => onOpenArtifact(a)}
+                  title={a.path}
+                >
+                  <span className="artifact-home-row-ico">
+                    <Icon name={kindIcon(a.kind)} size={16} />
+                  </span>
+                  <span className="artifact-home-row-name">{a.name}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Directory listing with up-nav, crumbs, and in-tab folder browsing. */
+function FolderBrowser({
+  path,
+  browseRoot,
+  entries,
+  onOpenEntry,
+  onNavigateFolder,
+}: {
+  path: string;
+  browseRoot?: string;
+  entries: { name: string; dir: boolean; size: number }[];
+  onOpenEntry?: (path: string, opts?: { dir?: boolean }) => void;
+  onNavigateFolder?: (path: string) => void;
+}) {
+  const { t } = useTranslation();
+  const parent = parentArtifactPath(path);
+  const atCeiling = Boolean(browseRoot && sameArtifactPath(path, browseRoot));
+  const canGoUp = Boolean(parent && !atCeiling);
+
+  const visible = [...entries]
+    .filter((e) => !e.name.startsWith("."))
+    .sort((a, b) => {
+      if (a.dir !== b.dir) return a.dir ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+    });
+
+  const winSep = path.includes("\\") && !path.includes("/");
+  const toNative = (p: string) => (winSep ? p.replace(/\//g, "\\") : p);
+  const crumbs: { label: string; path: string }[] = [];
+  {
+    const cur = path.replace(/\\/g, "/").replace(/\/+$/, "");
+    const root = (browseRoot || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    if (root && cur.toLowerCase().startsWith(root.toLowerCase())) {
+      const rootLabel = root.split("/").filter(Boolean).pop() || root;
+      crumbs.push({ label: rootLabel, path: toNative(root) });
+      const rel = cur.slice(root.length).replace(/^\//, "");
+      let acc = root;
+      for (const part of rel.split("/").filter(Boolean)) {
+        acc = `${acc}/${part}`;
+        crumbs.push({ label: part, path: toNative(acc) });
+      }
+    } else {
+      const absUnix = path.startsWith("/");
+      const parts = cur.split("/").filter(Boolean);
+      let acc = "";
+      for (const part of parts) {
+        acc = absUnix ? `${acc}/${part}` : acc ? `${acc}/${part}` : part;
+        crumbs.push({ label: part, path: toNative(acc.startsWith("/") || !absUnix ? acc : `/${acc}`) });
+      }
+    }
+  }
+
+  const openChild = (name: string, dir: boolean) => {
+    onOpenEntry?.(joinArtifactPath(path, name), { dir });
+  };
+
+  return (
+    <div className="artifact-folder" data-testid="artifact-folder">
+      <div className="artifact-folder-toolbar">
+        <button
+          type="button"
+          className="artifact-icon-btn"
+          data-testid="artifact-folder-up"
+          disabled={!canGoUp}
+          aria-label={t("rail.folder_up")}
+          data-tip={t("rail.folder_up")}
+          onClick={() => parent && onNavigateFolder?.(parent)}
+        >
+          <Icon name="arrowLeft" size={15} />
+        </button>
+        <nav className="artifact-folder-crumbs" aria-label={t("rail.folder_path")}>
+          {crumbs.map((c, i) => {
+            const last = i === crumbs.length - 1;
+            return (
+              <span key={c.path + i} className="artifact-folder-crumb">
+                {i > 0 && <span className="artifact-folder-crumb-sep">/</span>}
+                {last ? (
+                  <span className="artifact-folder-crumb-here">{c.label}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="artifact-folder-crumb-btn"
+                    onClick={() => onNavigateFolder?.(c.path)}
+                  >
+                    {c.label}
+                  </button>
+                )}
+              </span>
+            );
+          })}
+        </nav>
+        <span className="artifact-folder-count">
+          {t("rail.folder_items", { count: visible.length })}
+        </span>
+      </div>
+      <div className="artifact-folderlist">
+        {canGoUp && (
+          <button
+            type="button"
+            className="artifact-folder-row is-parent"
+            data-testid="artifact-folder-parent"
+            onClick={() => parent && onNavigateFolder?.(parent)}
+          >
+            <Icon name="folder" size={14} />
+            <span className="artifact-folder-name">..</span>
+            <span className="artifact-folder-meta">{t("rail.folder_parent")}</span>
+          </button>
+        )}
+        {visible.map((e) => (
+          <button
+            key={e.name}
+            type="button"
+            className="artifact-folder-row"
+            onClick={() => openChild(e.name, e.dir)}
+            onDoubleClick={() => openChild(e.name, e.dir)}
+          >
+            <Icon name={e.dir ? "folder" : "file"} size={14} />
+            <span className="artifact-folder-name">{e.name}</span>
+            {e.dir ? (
+              <span className="artifact-folder-meta">{t("rail.folder_dir")}</span>
+            ) : (
+              <span className="artifact-folder-meta">{formatBytes(e.size)}</span>
+            )}
+          </button>
+        ))}
+        {visible.length === 0 && (
+          <div className="rail-muted">{t("rail.folder_empty")}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ArtifactViewer({
   sessionId,
   tabs,
+  panelActive,
+  panelOpen,
+  panelLabel,
+  panel,
   artifact,
   content,
   onReload,
   onSelectTab,
+  onOpenPanel,
+  onClosePanel,
   onCloseTab,
-  onBack,
   onOpenEntry,
+  onNavigateFolder,
 }: {
   sessionId: string;
   tabs: ArtifactInfo[];
-  artifact: ArtifactInfo;
+  panelActive: boolean;
+  panelOpen: boolean;
+  panelLabel: string;
+  panel: ReactNode;
+  artifact: ArtifactInfo | null;
   content: ArtifactContent | null;
   onReload: () => Promise<void>;
   onSelectTab: (path: string) => void;
+  onOpenPanel: () => void;
+  onClosePanel: () => void;
   onCloseTab: (path: string) => void;
-  /** Leave viewer mode entirely (back to artifacts list). */
-  onBack: () => void;
-  // Folder listings: open a child entry in the viewer (files and subfolders alike).
-  onOpenEntry?: (path: string) => void;
+  onOpenEntry?: (path: string, opts?: { dir?: boolean }) => void;
+  onNavigateFolder?: (path: string) => void;
 }) {
   const { t } = useTranslation();
   const [reloadKey, setReloadKey] = useState(0);
-  // UX-038: the ambiguous icon cluster collapsed into ONE labeled ⋯ menu; the
-  // breadcrumb parent is the back action and ✕ closes. Copy CONTENTS is the
-  // primary copy — the path copy (a 2026-07-12 tester fix) lives under it, labeled.
   const [menuOpen, setMenuOpen] = useState(false);
+  const tabsRowRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = tabsRowRef.current;
+    if (!el) return;
+    const blockSelect = (e: Event) => e.preventDefault();
+    el.addEventListener("selectstart", blockSelect);
+    return () => el.removeEventListener("selectstart", blockSelect);
+  }, []);
+  const [pathBubbleOpen, setPathBubbleOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!menuOpen) return;
@@ -887,13 +1288,11 @@ function ArtifactViewer({
     window.addEventListener("mousedown", close);
     return () => window.removeEventListener("mousedown", close);
   }, [menuOpen]);
-  const isHtml = content?.kind === "html" && !content.error;
-  const isImage = content?.kind === "image" && !content.error;
-  // Best viewed in a real app: spreadsheets, PDFs, and Office docs (pptx/docx can't preview inline)
+  const isHtml = !!artifact && content?.kind === "html" && !content.error;
+  const isImage = !!artifact && content?.kind === "image" && !content.error;
+  const isFolder = !!artifact && (content?.kind === "folder" || artifact.kind === "folder") && !content?.error;
   const isApp = content?.kind === "sheet" || content?.kind === "pdf" || content?.kind === "office";
-  // Text-bearing kinds can copy their contents; images/PDFs/sheets have nothing textual to copy.
   const copyableText = typeof content?.content === "string" && !content?.error;
-  const crumbRoot = artifact.origin === "files" ? t("rail.crumb_files") : t("rail.artifacts_title");
   const item = (
     testid: string,
     icon: Parameters<typeof Icon>[0]["name"],
@@ -914,6 +1313,7 @@ function ArtifactViewer({
   );
 
   const saveCurrent = async () => {
+    if (!artifact) return;
     const name = artifact.name || "download.bin";
     const abs = (artifact.abs_path || "").trim();
     if (isTauri() && abs && (abs.startsWith("/") || /^[A-Za-z]:[\\/]/.test(abs))) {
@@ -939,192 +1339,267 @@ function ArtifactViewer({
 
   return (
     <div className="artifact-viewer">
-      <div className="artifact-tabs" data-testid="artifact-tabs" role="tablist">
-        {tabs.map((tab) => {
-          const active = tab.path === artifact.path;
-          return (
+      <div
+        ref={tabsRowRef}
+        className="artifact-tabs-row"
+        onMouseDown={(e) => {
+          // Left-button press+drag must not select tab titles.
+          if (e.button !== 0) return;
+          window.getSelection()?.removeAllRanges();
+        }}
+        onDragStart={(e) => e.preventDefault()}
+      >
+        <div className="artifact-tabs" data-testid="artifact-tabs" role="tablist">
+          {tabs.map((tab) => {
+            const active = !panelActive && tab.path === artifact?.path;
+            return (
+              <div
+                key={tab.path}
+                className={"artifact-tab" + (active ? " is-active" : "")}
+                role="tab"
+                aria-selected={active}
+              >
+                <button
+                  type="button"
+                  className="artifact-tab-main"
+                  title={tab.path}
+                  onClick={() => onSelectTab(tab.path)}
+                >
+                  <Icon name={kindIcon(tab.kind || kindFromPath(tab.path))} size={13} />
+                  <span className="artifact-tab-name">{tab.name}</span>
+                </button>
+                <button
+                  type="button"
+                  className="artifact-tab-close"
+                  aria-label={t("rail.close_tab")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseTab(tab.path);
+                  }}
+                >
+                  <Icon name="x" size={11} />
+                </button>
+              </div>
+            );
+          })}
+          {panelOpen && (
             <div
-              key={tab.path}
-              className={"artifact-tab" + (active ? " is-active" : "")}
+              className={"artifact-tab artifact-tab-panel" + (panelActive ? " is-active" : "")}
               role="tab"
-              aria-selected={active}
+              aria-selected={panelActive}
             >
               <button
                 type="button"
                 className="artifact-tab-main"
-                title={tab.path}
-                onClick={() => onSelectTab(tab.path)}
+                data-testid="artifact-panel-tab"
+                onClick={onOpenPanel}
               >
-                <Icon name={kindIcon(tab.kind || kindFromPath(tab.path))} size={13} />
-                <span className="artifact-tab-name">{tab.name}</span>
+                <Icon name="file" size={13} />
+                <span className="artifact-tab-name">{panelLabel}</span>
               </button>
               <button
                 type="button"
                 className="artifact-tab-close"
+                data-testid="artifact-panel-close"
                 aria-label={t("rail.close_tab")}
-                title={t("rail.close_tab")}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onCloseTab(tab.path);
+                  onClosePanel();
                 }}
               >
                 <Icon name="x" size={11} />
               </button>
             </div>
-          );
-        })}
-        <button
-          type="button"
-          className="artifact-tab-back"
-          data-testid="artifact-crumb-back"
-          onClick={onBack}
-          title={t("rail.back_to", { name: crumbRoot })}
-        >
-          {crumbRoot}
-        </button>
-      </div>
-      <div className="artifact-head">
-        <div className="artifact-heading">
-          <div className="artifact-title">
-            <span title={artifact.path}>{artifact.name}</span>
-          </div>
-          <div className="artifact-path" title={artifact.abs_path || artifact.path}>
-            {artifact.path}
-          </div>
-        </div>
-        <div className="rail-actions">
-          <StretchButton className="artifact-icon-btn" labels={{ stretch: t("rail.stretch"), unstretch: t("rail.unstretch") }} />
-          {isHtml && (
-            <button
-              className="artifact-icon-btn"
-              onClick={async () => {
-                await onReload();
-                setReloadKey((k) => k + 1);
-              }}
-              aria-label={t("rail.reload_preview")}
-              title={t("rail.reload")}
-            >
-              <Icon name="refresh" size={16} />
-            </button>
           )}
-          <div className="artifact-menu-wrap" ref={menuRef}>
-            <button
-              className="artifact-icon-btn"
-              data-testid="artifact-more"
-              aria-label={t("rail.more_actions")}
-              title={t("rail.more")}
-              onClick={() => setMenuOpen((v) => !v)}
-            >
-              <Icon name="moreHorizontal" size={16} />
-            </button>
-            {menuOpen && (
-              <div className="artifact-menu" data-testid="artifact-menu">
-                {copyableText &&
-                  item("artifact-copy-contents", "copy", t("rail.copy_contents"), () =>
-                    navigator.clipboard?.writeText(content?.content || ""),
-                  )}
-                {item("artifact-copy-path", "file", t("rail.copy_path"), () =>
-                  navigator.clipboard?.writeText(artifact.abs_path || artifact.path),
-                )}
-                <div className="artifact-menu-div" />
-                {isHtml &&
-                  item("artifact-open-browser", "panelOpen", t("rail.open_in_browser"), () =>
-                    revealArtifact(sessionId, artifact.path, "open"),
-                  )}
-                {(isApp || isImage) &&
-                  item("artifact-open-app", "panelOpen", t("rail.open_in_default"), () =>
-                    revealArtifact(sessionId, artifact.path, "open"),
-                  )}
-                {item("artifact-reveal", "folder", t("rail.reveal_in_finder"), () =>
-                  revealArtifact(sessionId, artifact.path, "reveal"),
-                )}
-                {(isImage || !!content?.data_url || !!artifact.abs_path) &&
-                  item("artifact-save-as", "save", t("transcript.image_menu.save_as"), () => {
-                    void saveCurrent();
-                  })}
-              </div>
-            )}
-          </div>
+        </div>
+        <div className="artifact-tabs-end">
           <button
-            className="artifact-icon-btn"
-            data-testid="artifact-close"
-            onClick={() => onCloseTab(artifact.path)}
-            aria-label={t("rail.close_tab")}
-            title={t("rail.close_tab")}
+            type="button"
+            className="artifact-icon-btn artifact-tab-add"
+            data-testid="artifact-tab-add"
+            data-tip={t("rail.open_new_tab")}
+            aria-label={t("rail.open_new_tab")}
+            onClick={onOpenPanel}
           >
-            <Icon name="x" size={16} />
+            <Icon name="plus" size={15} />
           </button>
+          <StretchButton
+            className="artifact-icon-btn artifact-tabs-stretch"
+            labels={{ stretch: t("rail.stretch"), unstretch: t("rail.unstretch") }}
+          />
         </div>
       </div>
-      <div className={"artifact-preview" + (isImage ? " is-image" : "")}>
-        {!content ? (
-          <div className="rail-muted">{t("rail.loading")}</div>
-        ) : content.error ? (
-          <div className="artifact-open-prompt">
-            <div className="rail-error">{localizeServerNotice(content.error)}</div>
-            {/^[~/]|^[A-Za-z]:[\\/]/.test(artifact.path) && (
-              <button
-                className="btn sm"
-                data-testid="artifact-open-escaped"
-                onClick={() => revealArtifact(sessionId, artifact.path, "open")}
-              >
-                {/\.html?$/i.test(artifact.name)
-                  ? t("rail.open_in_browser")
-                  : t("rail.open_in_default")}
-              </button>
+      {panelActive ? (
+        <div className="artifact-home-panel" data-testid="artifact-home-panel">
+          {panel}
+        </div>
+      ) : artifact ? (
+        <>
+          <div className="artifact-head">
+            <div className="artifact-heading">
+              <div className="artifact-title">
+                <span className="artifact-title-name">{artifact.name}</span>
+                <div
+                  className={"artifact-path-wrap" + (pathBubbleOpen ? " is-open" : "")}
+                  onMouseEnter={() => setPathBubbleOpen(true)}
+                  onMouseLeave={() => setPathBubbleOpen(false)}
+                  onFocusCapture={() => setPathBubbleOpen(true)}
+                  onBlurCapture={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setPathBubbleOpen(false);
+                    }
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="artifact-path-btn"
+                    aria-label={t("rail.file_path")}
+                    aria-expanded={pathBubbleOpen}
+                    aria-describedby="artifact-path-bubble"
+                    data-testid="artifact-path-tip"
+                  >
+                    <Icon name="file" size={16} />
+                  </button>
+                  <div
+                    id="artifact-path-bubble"
+                    className="artifact-path-bubble"
+                    role="tooltip"
+                    data-testid="artifact-path-bubble"
+                  >
+                    <button
+                      type="button"
+                      className="artifact-path-link"
+                      title={t("rail.show_in_folder")}
+                      onClick={() => {
+                        setPathBubbleOpen(false);
+                        void revealArtifact(sessionId, artifact.path, "reveal");
+                      }}
+                    >
+                      {artifact.abs_path || artifact.path}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="rail-actions">
+              {(isHtml || isFolder) && (
+                <button
+                  className="artifact-icon-btn"
+                  onClick={async () => {
+                    await onReload();
+                    setReloadKey((k) => k + 1);
+                  }}
+                  aria-label={t("rail.reload_preview")}
+                  data-tip={t("rail.reload")}
+                >
+                  <Icon name="refresh" size={16} />
+                </button>
+              )}
+              <div className="artifact-menu-wrap" ref={menuRef}>
+                <button
+                  className="artifact-icon-btn"
+                  data-testid="artifact-more"
+                  aria-label={t("rail.more_actions")}
+                  data-tip={t("rail.more")}
+                  onClick={() => setMenuOpen((v) => !v)}
+                >
+                  <Icon name="moreHorizontalCircle" size={18} />
+                </button>
+                {menuOpen && (
+                  <div className="artifact-menu" data-testid="artifact-menu">
+                    {copyableText &&
+                      item("artifact-copy-contents", "copy", t("rail.copy_contents"), () =>
+                        navigator.clipboard?.writeText(content?.content || ""),
+                      )}
+                    {item("artifact-copy-path", "file", t("rail.copy_path"), () =>
+                      navigator.clipboard?.writeText(artifact.abs_path || artifact.path),
+                    )}
+                    <div className="artifact-menu-div" />
+                    {isHtml &&
+                      item("artifact-open-browser", "panelOpen", t("rail.open_in_browser"), () =>
+                        revealArtifact(sessionId, artifact.path, "open"),
+                      )}
+                    {(isApp || isImage || isFolder) &&
+                      item("artifact-open-app", "panelOpen", t("rail.open_in_default"), () =>
+                        revealArtifact(sessionId, artifact.path, "open"),
+                      )}
+                    {item("artifact-reveal", "folder", t("rail.reveal_in_finder"), () =>
+                      revealArtifact(sessionId, artifact.path, "reveal"),
+                    )}
+                    {!isFolder &&
+                      (isImage || !!content?.data_url || !!artifact.abs_path) &&
+                      item("artifact-save-as", "save", t("transcript.image_menu.save_as"), () => {
+                        void saveCurrent();
+                      })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className={"artifact-preview" + (isImage ? " is-image" : "")}>
+            {!content ? (
+              <div className="rail-muted">{t("rail.loading")}</div>
+            ) : content.error ? (
+              <div className="artifact-open-prompt">
+                <div className="rail-error">{localizeServerNotice(content.error)}</div>
+                {/^[~/]|^[A-Za-z]:[\\/]/.test(artifact.path) && (
+                  <button
+                    className="btn sm"
+                    data-testid="artifact-open-escaped"
+                    onClick={() => revealArtifact(sessionId, artifact.path, "open")}
+                  >
+                    {/\.html?$/i.test(artifact.name)
+                      ? t("rail.open_in_browser")
+                      : t("rail.open_in_default")}
+                  </button>
+                )}
+              </div>
+            ) : content.kind === "html" ? (
+              <iframe
+                key={`${artifact.path}-${reloadKey}`}
+                sandbox="allow-scripts"
+                className="artifact-frame"
+                data-testid="artifact-frame"
+                srcDoc={sandboxHtml(content.content || "")}
+              />
+            ) : content.kind === "markdown" ? (
+              <div className="artifact-md">
+                <Markdown text={content.content || ""} />
+              </div>
+            ) : content.kind === "image" ? (
+              <ImageCanvasPreview src={content.data_url || ""} absPath={artifact.abs_path} />
+            ) : content.kind === "pdf" ? (
+              <PdfViewer dataUrl={content.data_url || ""} />
+            ) : content.kind === "csv" ? (
+              <CsvTable text={content.content || ""} />
+            ) : content.kind === "sheet" ? (
+              <SheetViewer dataUrl={content.data_url || ""} />
+            ) : content.kind === "folder" ? (
+              <FolderBrowser
+                path={artifact.path}
+                browseRoot={artifact.browseRoot}
+                entries={content.entries || []}
+                onOpenEntry={onOpenEntry}
+                onNavigateFolder={onNavigateFolder}
+              />
+            ) : content.kind === "office" ? (
+              <div className="artifact-open-prompt">
+                <Icon name="panelOpen" size={28} />
+                <p>{t("rail.office_no_preview", { type: /\.pptx?$/i.test(artifact.name) ? "PowerPoint" : "Word" })}</p>
+                <button className="btn sm" onClick={() => revealArtifact(sessionId, artifact.path, "open")}>
+                  {t("rail.open_in_default")}
+                </button>
+              </div>
+            ) : (
+              <pre className="artifact-code">{content.content}</pre>
             )}
           </div>
-        ) : content.kind === "html" ? (
-          <iframe
-            key={`${artifact.path}-${reloadKey}`}
-            sandbox="allow-scripts"
-            className="artifact-frame"
-            data-testid="artifact-frame"
-            srcDoc={sandboxHtml(content.content || "")}
-          />
-        ) : content.kind === "markdown" ? (
-          <div className="artifact-md">
-            <Markdown text={content.content || ""} />
-          </div>
-        ) : content.kind === "image" ? (
-          <ImageCanvasPreview src={content.data_url || ""} absPath={artifact.abs_path} />
-        ) : content.kind === "pdf" ? (
-          <PdfViewer dataUrl={content.data_url || ""} />
-        ) : content.kind === "csv" ? (
-          <CsvTable text={content.content || ""} />
-        ) : content.kind === "sheet" ? (
-          <SheetViewer dataUrl={content.data_url || ""} />
-        ) : content.kind === "folder" ? (
-          // A linked directory (e.g. a skill package): render the listing, click through.
-          <div className="artifact-folderlist" data-testid="artifact-folder">
-            {(content.entries || []).map((e) => (
-              <button
-                key={e.name}
-                className="artifact-folder-row"
-                onClick={() => onOpenEntry?.(`${artifact.path.replace(/\/+$/, "")}/${e.name}`)}
-              >
-                <Icon name={e.dir ? "folder" : "file"} size={14} />
-                <span className="artifact-folder-name">{e.name}</span>
-                {!e.dir && <span className="artifact-folder-size">{formatBytes(e.size)}</span>}
-              </button>
-            ))}
-            {!content.entries?.length && <div className="rail-muted">{t("rail.folder_empty")}</div>}
-          </div>
-        ) : content.kind === "office" ? (
-          <div className="artifact-open-prompt">
-            <Icon name="panelOpen" size={28} />
-            <p>{t("rail.office_no_preview", { type: /\.pptx?$/i.test(artifact.name) ? "PowerPoint" : "Word" })}</p>
-            <button className="btn sm" onClick={() => revealArtifact(sessionId, artifact.path, "open")}>
-              {t("rail.open_in_default")}
-            </button>
-          </div>
-        ) : (
-          <pre className="artifact-code">{content.content}</pre>
-        )}
-      </div>
+        </>
+      ) : null}
     </div>
   );
 }
+
 
 const MAX_TABLE_ROWS = 500;
 
