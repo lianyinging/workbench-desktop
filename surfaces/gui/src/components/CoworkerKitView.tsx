@@ -7,14 +7,12 @@ import {
   IconCheck,
   IconChevronLeft,
   IconChevronRight,
-  IconDownload,
   IconExternalLink,
   IconLink,
   IconListDetails,
   IconMessageCircle,
   IconPencil,
   IconPlus,
-  IconRefresh,
   IconSearch,
   IconUser,
 } from "@tabler/icons-react";
@@ -23,14 +21,11 @@ import {
   getConnectors,
   getPersonaDetail,
   getPersonasIndex,
-  listSkills,
   updatePersona,
-  updateSkill,
   type CloudStatus,
   type Connector,
   type Persona,
   type PersonaDetail,
-  type SkillRow,
 } from "../api";
 import { ConnectorBadge } from "../connectors/ConnectorIcon";
 import { DEFAULT_PERSONA_ID, listPersonaName } from "../personaScope";
@@ -40,6 +35,7 @@ import { AddMcpModal } from "./connectors/CustomMcp";
 import { ConnectorsSection } from "./connectors/ConnectorsSection";
 import { Icon } from "./Icon";
 import { PersonaGlyph } from "./personaIcon";
+import { SkillsMarketPane } from "./SkillsMarketPane";
 import { SkillsTab } from "./SkillsTab";
 import { getAdminBaseUrl } from "../adminPresence";
 import { encodeCoworkerSerial } from "../utils/coworkerSerial";
@@ -66,6 +62,8 @@ type Props = {
   /** New session with this coworker and drop the sample prompt straight into chat. */
   onAskCoworker?: (personaId: string, prompt: string) => void;
   onCreateSkill?: (description: string) => void;
+  /** New session with `/{skill}` prefilled in the composer. */
+  onAskSkill?: (skillName: string) => void;
   onConfigureConnector?: (name: string) => void;
   /** Sidebar collapsed — show inline reveal beside the title (reference chrome). */
   navCollapsed?: boolean;
@@ -75,8 +73,6 @@ type Props = {
 };
 
 type ExpertSort = "mixed" | "hot" | "new";
-type SkillSort = "mixed" | "usage" | "installs" | "new";
-
 const TONES = ["#2563eb", "#0f766e", "#7c3aed", "#b45309", "#059669", "#dc2626", "#0284c7", "#9333ea"];
 
 function toneFor(id: string): string {
@@ -103,6 +99,7 @@ export function CoworkerKitView({
   onOpenPersona,
   onAskCoworker,
   onCreateSkill,
+  onAskSkill,
   onConfigureConnector,
   navCollapsed = false,
   onToggleNav,
@@ -111,8 +108,10 @@ export function CoworkerKitView({
   const { t } = useTranslation();
   const [tab, setTab] = useState<CoworkerKitTab>(initialTab);
   const [query, setQuery] = useState("");
-  const [mineOnly, setMineOnly] = useState(false);
   const [skillsManage, setSkillsManage] = useState(false);
+  /** Skills tab →「已安装」sub-view. */
+  const [skillsInstalled, setSkillsInstalled] = useState(false);
+  const [skillsInstalledCount, setSkillsInstalledCount] = useState(0);
   /** Experts tab →「我的同事」sub-view (created / purchased). */
   const [expertsMine, setExpertsMine] = useState(false);
 
@@ -124,8 +123,8 @@ export function CoworkerKitView({
   // Reset search when switching sections so placeholders stay honest.
   useEffect(() => {
     setQuery("");
-    setMineOnly(false);
     setSkillsManage(false);
+    setSkillsInstalled(false);
     setExpertsMine(false);
   }, [tab]);
 
@@ -135,18 +134,23 @@ export function CoworkerKitView({
         ? t("coworker_kit.search_mine")
         : t("coworker_kit.search_experts")
       : tab === "skills"
-        ? t("coworker_kit.search_skills")
+        ? skillsInstalled
+          ? t("coworker_kit.search_installed_skills", { defaultValue: "搜索已安装技能" })
+          : t("coworker_kit.search_skills")
         : t("coworker_kit.search_connectors");
 
   const pageTitle = expertsMine
     ? t("coworker_kit.mine_experts")
-    : tab === "experts"
-      ? t("sidebar.coworkers")
-      : tab === "skills"
-        ? t("sidebar.skills")
-        : t("sidebar.connectors");
+    : skillsInstalled
+      ? t("coworker_kit.installed_skills_title", { defaultValue: "已安装技能" })
+      : tab === "experts"
+        ? t("sidebar.coworkers")
+        : tab === "skills"
+          ? t("sidebar.skills")
+          : t("sidebar.connectors");
   const TitleIcon =
     tab === "experts" ? IconUser : tab === "skills" ? IconCategory2 : IconLink;
+  const showSubBack = expertsMine || skillsInstalled;
 
   /* Fill the main pane; only horizontal padding — avoid max-w-* leaving a large right gutter. */
   const chromeInner = navCollapsed ? "px-4" : "px-6";
@@ -193,16 +197,17 @@ export function CoworkerKitView({
                   </span>
                 </>
               )}
-              {expertsMine ? (
+              {showSubBack ? (
                 <div className="flex items-center gap-1.5 min-w-0">
                   <button
                     type="button"
                     className="topbar-icon-btn shrink-0"
-                    data-testid="coworker-kit-mine-back"
+                    data-testid={expertsMine ? "coworker-kit-mine-back" : "skills-market-back"}
                     title={t("coworker_kit.back_marketplace")}
                     aria-label={t("coworker_kit.back_marketplace")}
                     onClick={() => {
-                      setExpertsMine(false);
+                      if (expertsMine) setExpertsMine(false);
+                      if (skillsInstalled) setSkillsInstalled(false);
                       setQuery("");
                     }}
                     onPointerDown={(e) => e.stopPropagation()}
@@ -211,9 +216,10 @@ export function CoworkerKitView({
                   </button>
                   <h1
                     className="inline-flex items-center gap-1.5 h-8 text-body font-semibold text-ink truncate"
-                    data-testid="coworker-kit-title-mine"
+                    data-testid={expertsMine ? "coworker-kit-title-mine" : "coworker-kit-title-skills-installed"}
                   >
                     {pageTitle}
+                    {skillsInstalled ? ` (${skillsInstalledCount})` : null}
                   </h1>
                 </div>
               ) : (
@@ -274,19 +280,51 @@ export function CoworkerKitView({
                 </button>
               )}
 
-              {tab === "skills" && (
+              {tab === "skills" && !skillsManage && !skillsInstalled && (
                 <>
-                  <SkillsInstalledChip active={mineOnly} onToggle={() => setMineOnly((v) => !v)} />
+                  <button
+                    type="button"
+                    className="h-8 inline-flex items-center gap-1.5 px-3.5 rounded-full border border-line bg-panel text-body text-ink hover:bg-paper"
+                    data-testid="skills-market-installed-entry"
+                    onClick={() => {
+                      setSkillsInstalled(true);
+                      setQuery("");
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <IconCheck size={16} stroke={1.8} aria-hidden />
+                    {t("coworker_kit.installed_n", {
+                      defaultValue: "已安装 ({{count}})",
+                      count: skillsInstalledCount,
+                    })}
+                  </button>
                   <button
                     type="button"
                     className="h-8 inline-flex items-center gap-1.5 px-3.5 rounded-full bg-ink text-white text-body hover:opacity-90"
+                    data-testid="skills-market-add-skill"
                     onClick={() => setSkillsManage(true)}
-                    data-testid="coworker-kit-add-skill"
+                    onPointerDown={(e) => e.stopPropagation()}
                   >
                     <IconPlus size={16} stroke={1.8} aria-hidden />
                     {t("skills.add_skill")}
                   </button>
                 </>
+              )}
+
+              {tab === "skills" && skillsInstalled && (
+                <button
+                  type="button"
+                  className="h-8 inline-flex items-center gap-1.5 px-3.5 rounded-full border border-line bg-panel text-body text-ink hover:bg-paper"
+                  onClick={() => {
+                    setSkillsInstalled(false);
+                    setQuery("");
+                  }}
+                  data-testid="skills-go-market"
+                  title={t("coworker_kit.go_list_tip", { defaultValue: "返回技能市场" })}
+                >
+                  <IconExternalLink size={15} stroke={1.8} aria-hidden />
+                  {t("coworker_kit.go_list", { defaultValue: "去市场看看" })}
+                </button>
               )}
 
               {tab === "connectors" && <ConnectorsCustomButton />}
@@ -295,8 +333,21 @@ export function CoworkerKitView({
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 min-w-0 overflow-y-auto hairline-scroll">
-        <div className={`${chromeInner} pt-4 pb-5`}>
+      <div
+        className="flex-1 min-h-0 min-w-0 overflow-y-auto hairline-scroll"
+        {...(tab === "skills" && !skillsManage
+          ? { "data-skills-scroll": "" }
+          : {})}
+      >
+        <div
+          className={
+            `${chromeInner} pt-4 pb-5` +
+            (tab === "skills" && !skillsManage ? " min-h-full select-none cursor-default" : "")
+          }
+          {...(tab === "skills" && !skillsManage
+            ? { "data-skills-body": "" }
+            : {})}
+        >
           {tab === "experts" ? (
             expertsMine ? (
               <MyCoworkersPane
@@ -332,11 +383,13 @@ export function CoworkerKitView({
                 <SkillsTab onCreateSkill={onCreateSkill} />
               </div>
             ) : (
-              <SkillsPane
+              <SkillsMarketPane
                 query={query}
-                installedOnly={mineOnly}
-                onManage={() => setSkillsManage(true)}
+                view={skillsInstalled ? "installed" : "market"}
+                onViewChange={(v) => setSkillsInstalled(v === "installed")}
+                onInstalledCount={setSkillsInstalledCount}
                 onCreateSkill={onCreateSkill}
+                onAskSkill={onAskSkill}
               />
             )
           ) : (
@@ -345,32 +398,6 @@ export function CoworkerKitView({
         </div>
       </div>
     </main>
-  );
-}
-
-function SkillsInstalledChip({ active, onToggle }: { active: boolean; onToggle: () => void }) {
-  const { t } = useTranslation();
-  const [n, setN] = useState(0);
-  useEffect(() => {
-    listSkills()
-      .then((rows) => setN(rows.length))
-      .catch(() => setN(0));
-  }, []);
-  return (
-    <button
-      type="button"
-      className={
-        "h-8 inline-flex items-center gap-1.5 px-3.5 rounded-full border text-body " +
-        (active
-          ? "border-lineStrong bg-chromeHover text-ink font-medium"
-          : "border-line bg-panel text-ink hover:bg-chromeHover")
-      }
-      aria-pressed={active}
-      onClick={onToggle}
-    >
-      <IconCheck size={16} stroke={1.8} aria-hidden />
-      {t("coworker_kit.installed_n", { count: n })}
-    </button>
   );
 }
 
@@ -439,7 +466,7 @@ type ExpertRow = {
 function inferTeamRole(id: string, name?: string | null, team?: string | null): TeamRole {
   const t = (team || "").trim().toLowerCase();
   if (t === "lead" || t === "worker") return t;
-  if (/-worker$/i.test(id) || /工人$/.test((name || "").trim())) return "worker";
+  if (/-worker$/i.test(id) || /(-队友|队友|工人)$/.test((name || "").trim())) return "worker";
   if (/-lead$/i.test(id) || /主管$/.test((name || "").trim())) return "lead";
   return "solo";
 }
@@ -1718,233 +1745,6 @@ function CoworkerGuideStrip({
         </>
       ) : null}
     </div>
-  );
-}
-
-/* ---------------- Skills ---------------- */
-
-function SkillsPane({
-  query,
-  installedOnly,
-  onManage,
-  onCreateSkill,
-}: {
-  query: string;
-  installedOnly: boolean;
-  onManage: () => void;
-  onCreateSkill?: (description: string) => void;
-}) {
-  const { t } = useTranslation();
-  const [skills, setSkills] = useState<SkillRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [sort, setSort] = useState<SkillSort>("mixed");
-  const [tag, setTag] = useState("all");
-  const [featuredOffset, setFeaturedOffset] = useState(0);
-
-  const reload = () =>
-    listSkills()
-      .then(setSkills)
-      .catch(() => setSkills([]))
-      .finally(() => setLoading(false));
-
-  useEffect(() => {
-    reload();
-  }, []);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    let rows = skills.filter((s) => {
-      if (installedOnly && !s.enabled) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        (s.description || "").toLowerCase().includes(q)
-      );
-    });
-    if (sort === "usage" || sort === "installs")
-      rows = [...rows].sort((a, b) => metricFor(b.name).localeCompare(metricFor(a.name)));
-    else if (sort === "new") rows = [...rows].reverse();
-    return rows;
-  }, [skills, query, installedOnly, sort]);
-
-  const featured = useMemo(() => {
-    if (filtered.length === 0) return [];
-    const a = filtered[featuredOffset % filtered.length];
-    const b = filtered[(featuredOffset + 1) % filtered.length];
-    return a === b ? [a] : [a, b];
-  }, [filtered, featuredOffset]);
-
-  const tags = useMemo(() => {
-    // Skills don't carry categories — offer All + scope chips.
-    return ["all", "global", "project"] as const;
-  }, []);
-
-  const byTag = useMemo(() => {
-    if (tag === "all") return filtered;
-    return filtered.filter((s) => s.scope === tag);
-  }, [filtered, tag]);
-
-  const toggle = async (s: SkillRow) => {
-    const r = await updateSkill(s.name, { enabled: !s.enabled });
-    if (!r.ok) return;
-    reload();
-  };
-
-  if (loading) {
-    return <div className="text-ui text-muted py-10 text-center">{t("coworker_kit.loading")}</div>;
-  }
-
-  if (skills.length === 0) {
-    return (
-      <div className="rounded-xl2 border border-line bg-panel px-6 py-14 text-center">
-        <div className="text-heading font-semibold text-ink">{t("coworker_kit.skills_empty_title")}</div>
-        <p className="text-ui text-muted mt-1.5 max-w-md mx-auto">{t("coworker_kit.skills_empty_sub")}</p>
-        <div className="mt-4 flex items-center justify-center gap-2">
-          <button
-            type="button"
-            className="text-ui px-3 py-1.5 rounded-lg bg-ink text-white"
-            onClick={onManage}
-          >
-            {t("skills.add_skill")}
-          </button>
-          {onCreateSkill && (
-            <button
-              type="button"
-              className="text-ui px-3 py-1.5 rounded-lg border border-line bg-panel"
-              onClick={() => onCreateSkill("")}
-            >
-              {t("skills.door_ai")}
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <section>
-      {!installedOnly && featured.length > 0 && (
-        <div className="mb-6">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-heading font-semibold">{t("coworker_kit.featured_skills")}</h2>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 text-meta text-muted hover:text-ink"
-              onClick={() => setFeaturedOffset((n) => n + 2)}
-            >
-              <IconRefresh size={14} stroke={1.7} aria-hidden />
-              {t("coworker_kit.shuffle")}
-            </button>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            {featured.map((s) => (
-              <SkillCard key={`feat-${s.name}`} skill={s} onToggle={() => toggle(s)} featured />
-            ))}
-          </div>
-        </div>
-      )}
-
-      <h2 className="text-heading font-semibold mb-3">{t("coworker_kit.recommended")}</h2>
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 mb-4">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          {tags.map((id) => (
-            <Chip
-              key={id}
-              active={tag === id}
-              onClick={() => setTag(id)}
-              label={
-                id === "all"
-                  ? t("coworker_kit.tag_all")
-                  : id === "global"
-                    ? t("coworker_kit.tag_global_scope")
-                    : t("coworker_kit.tag_project_scope")
-              }
-            />
-          ))}
-        </div>
-        <SortPills
-          value={sort}
-          options={[
-            ["mixed", "coworker_kit.sort_mixed"],
-            ["usage", "coworker_kit.sort_usage"],
-            ["installs", "coworker_kit.sort_installs"],
-            ["new", "coworker_kit.sort_new"],
-          ]}
-          onChange={setSort}
-        />
-      </div>
-
-      {byTag.length === 0 ? (
-        <div className="rounded-xl2 border border-line bg-panel px-5 py-10 text-center text-muted text-ui">
-          {t("coworker_kit.empty_skills")}
-        </div>
-      ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {byTag.map((s) => (
-            <SkillCard key={s.name} skill={s} onToggle={() => toggle(s)} />
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function SkillCard({
-  skill,
-  onToggle,
-  featured,
-}: {
-  skill: SkillRow;
-  onToggle: () => void;
-  featured?: boolean;
-}) {
-  return (
-    <article
-      className={
-        "rounded-xl2 border border-line bg-panel px-4 py-4 flex gap-3.5 hover:border-lineStrong transition-colors " +
-        (featured ? "min-h-[96px]" : "")
-      }
-      data-testid={`coworker-kit-skill-${skill.name}`}
-    >
-      <div
-        className="w-14 h-14 rounded-xl shrink-0 grid place-items-center text-white"
-        style={{ background: toneFor(skill.name) }}
-        aria-hidden
-      >
-        <IconCategory2 size={26} stroke={1.6} />
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-2">
-          <div className="text-body font-semibold text-ink truncate">{skill.name}</div>
-          <button
-            type="button"
-            className={
-              "shrink-0 w-8 h-8 rounded-md grid place-items-center border " +
-              (skill.enabled
-                ? "bg-ok/15 border-ok/30 text-ok"
-                : "bg-paper border-line text-muted hover:text-ink")
-            }
-            onClick={onToggle}
-            aria-label={skill.enabled ? "disable" : "enable"}
-          >
-            {skill.enabled ? <IconCheck size={16} stroke={2} /> : <IconPlus size={16} stroke={2} />}
-          </button>
-        </div>
-        <p className="text-ui text-muted mt-0.5 line-clamp-2 leading-snug">
-          {skill.description || "—"}
-        </p>
-        <div className="mt-2 inline-flex items-center gap-3 text-ui text-faint">
-          <span className="inline-flex items-center gap-1">
-            <IconBolt size={15} stroke={1.7} className="text-warnInk" aria-hidden />
-            {metricFor(skill.name, 1)}
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <IconDownload size={15} stroke={1.7} aria-hidden />
-            {metricFor(skill.name + "-dl", 2)}
-          </span>
-        </div>
-      </div>
-    </article>
   );
 }
 

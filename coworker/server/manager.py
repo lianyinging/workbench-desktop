@@ -1067,6 +1067,11 @@ class SessionManager:
             auto_approve_shadow=self.auto_approve_shadow(),
             auto_approve_reviewer=self.auto_approve_reviewer(),
         )
+        # Persist the *requested* persona id, not Agent.name after get_agent() fallback.
+        # Unknown ids resolve to the default Agent (cowork) for tools/prompt, but if we
+        # stamped that fallback name here, the first save would rewrite the session as
+        # cowork — reopen/refresh then shows「同事」instead of e.g. db-coworker.
+        engine.agent_name = agent_name  # type: ignore[attr-defined]
         # Observability (E1): this engine's turns and steps go to the server's recorder,
         # unless recording is off on this machine (OB-6): then new engines record nothing.
         engine.recorder = self.recorder if self.observability.settings.record else None
@@ -4229,6 +4234,12 @@ class SessionManager:
     _INTERMEDIATE_ARTIFACT_NAME = re.compile(
         r"(?i)(?:^|[_.-])(?:raw|tmp|temp|cache|partial|scratch)(?:[_.-]|$)"
     )
+    # Build/verify helpers the agent wrote while assembling a deliverable
+    # (check_toc.py, verify_final.py, build-docx.js, patch_spans.py). Real
+    # handoff scripts the user asked for keep normal names and still list.
+    _PROCESS_HELPER_NAME = re.compile(
+        r"(?i)^(?:check|verify|patch|fix|debug|smoke)[_-]|^(?:build|rebuild)[-_]"
+    )
     # Final handoffs the agent marked for the user: [Title](artifact:relative/path).
     _ARTIFACT_LINK = re.compile(r"\]\(\s*artifact:([^)\s]+)\s*\)", re.I)
 
@@ -4259,10 +4270,30 @@ class SessionManager:
                 out.append(raw)
         return out
 
+    # Kinds that count as "最终产物" without an explicit artifact: link.
+    # Scripts / md / json stay in 产出文件; they become 最终产物 when declared.
+    _FINAL_ARTIFACT_KINDS = frozenset(
+        {"pdf", "docx", "sheet", "pptx", "image", "html", "csv"}
+    )
+
+    def _artifact_is_final(
+        self, path: Path, *, kind: str, declared: bool
+    ) -> bool:
+        if declared:
+            return True
+        if self._PROCESS_HELPER_NAME.search(path.stem):
+            return False
+        return kind in self._FINAL_ARTIFACT_KINDS
+
     def _artifact_list_entry(
-        self, path: Path, *, rel: str
+        self, path: Path, *, rel: str, declared: bool = False
     ) -> Optional[dict[str, Any]]:
-        """One Artifacts-panel row, or None if this file is not a user deliverable."""
+        """One Artifacts-panel row, or None if this path should not appear at all.
+
+        产出文件 lists the full task set (including check_/build helpers).
+        `final=True` marks 最终产物: declared `artifact:` handoffs, or document
+        kinds (pdf/office/html/image/csv) that are not process-helper named.
+        """
         name = path.name
         if name.startswith(".") or self._TOOL_SPILL_NAME.match(name):
             return None
@@ -4276,6 +4307,7 @@ class SessionManager:
             st = path.stat()
         except OSError:
             return None
+        kind = _artifact_kind(path)
         return {
             "path": rel.replace("\\", "/"),
             # Absolute path for "Copy path" — the relative one is useless
@@ -4283,18 +4315,19 @@ class SessionManager:
             # filename).
             "abs_path": str(path.resolve()),
             "name": path.name,
-            "kind": _artifact_kind(path),
+            "kind": kind,
             "size": st.st_size,
             "modified_at": st.st_mtime,
+            "final": self._artifact_is_final(path, kind=kind, declared=declared),
         }
 
     def list_artifacts(self, session_id: str) -> list[dict[str, Any]]:
-        """产出文件 = final deliverables, not "everything under one folder".
+        """产出文件 = task files under scratch + declared handoffs.
 
         1. Declared handoffs: `[…](artifact:…)` in assistant/tool messages, resolved
            under any session root (workspace, scratch, grants, home deliverables).
-        2. Scratch heuristic: still walk the session scratch for deliverable suffixes
-           so uncited scratch writes still show up — never walk the whole workspace.
+        2. Scratch heuristic: walk the session scratch for known suffixes — never
+           the whole workspace. Each row carries `final` for the 最终产物 menu.
         """
         by_abs: dict[str, dict[str, Any]] = {}
 
@@ -4302,15 +4335,20 @@ class SessionManager:
             if not entry:
                 return
             key = entry["abs_path"]
-            if key not in by_abs:
+            prev = by_abs.get(key)
+            if prev is None:
                 by_abs[key] = entry
+                return
+            # A later declared handoff upgrades final without dropping the row.
+            if entry.get("final") and not prev.get("final"):
+                prev["final"] = True
 
         # (1) Agent-marked deliverables — anywhere they landed.
         for raw in self._declared_artifact_link_paths(session_id):
             target, _err = self._artifact_target(session_id, raw)
             if target is None:
                 continue
-            _add(self._artifact_list_entry(target, rel=raw))
+            _add(self._artifact_list_entry(target, rel=raw, declared=True))
 
         # (2) Scratch walk only (not the project tree).
         root = self._artifact_scan_root(session_id)
@@ -4338,7 +4376,7 @@ class SessionManager:
                         rel = str(path.relative_to(root))
                     except ValueError:
                         continue
-                    _add(self._artifact_list_entry(path, rel=rel))
+                    _add(self._artifact_list_entry(path, rel=rel, declared=False))
 
         out = list(by_abs.values())
         out.sort(key=lambda a: a["modified_at"], reverse=True)
@@ -4517,8 +4555,10 @@ class SessionManager:
 
     MAX_BINARY_PREVIEW = 25 * 1024 * 1024  # base64-over-JSON gets heavy past this
 
-    # Same suffixes the Artifacts panel lists — reused when allowing home-dir
-    # absolute deliverables (Desktop copies) through the preview/reveal gates.
+    # Suffixes the Artifacts panel may list, and that preview/reveal accepts for
+    # home-dir absolute deliverables (Desktop copies). Process helpers are
+    # filtered by *name* (_PROCESS_HELPER_NAME), not by dropping .py/.js —
+    # a script the user asked for is still a valid 产出.
     _ARTIFACT_SUFFIXES = {
         ".md",
         ".markdown",
@@ -4538,9 +4578,12 @@ class SessionManager:
         ".jpeg",
         ".webp",
         ".gif",
+        ".svg",
         ".pdf",
         ".xlsx",
         ".xls",
+        ".xlsm",
+        ".ods",
         ".pptx",
         ".ppt",
         ".pptm",
@@ -4683,11 +4726,19 @@ class SessionManager:
                 entries.append({"name": child.name, "dir": child.is_dir(), "size": size})
             return {"ok": True, "path": path, "kind": "folder", "entries": entries}
         kind = _artifact_kind(target)
+        # Belt-and-suspenders: OOXML office families always get bytes for the rail
+        # viewers (stale `_artifact_kind` or odd casing must not fall into "office").
+        suffix = target.suffix.lower()
+        if suffix in {".docx", ".docm"}:
+            kind = "docx"
+        elif suffix in {".pptx", ".pptm"}:
+            kind = "pptx"
+        elif suffix in {".xlsx", ".xls", ".xlsm", ".ods"}:
+            kind = "sheet"
         if kind == "office":
-            # PowerPoint/Word binaries can't be previewed inline; the UI offers
-            # "Open in default app" instead of trying to render them.
+            # Legacy .ppt / .doc: no reliable in-browser parse; UI offers default app.
             return {"ok": True, "path": path, "kind": "office"}
-        if kind in ("image", "pdf", "sheet"):
+        if kind in ("image", "pdf", "sheet", "docx", "pptx"):
             import base64
 
             if target.stat().st_size > self.MAX_BINARY_PREVIEW:
@@ -4705,7 +4756,13 @@ class SessionManager:
                 ".pdf": "application/pdf",
                 ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 ".xls": "application/vnd.ms-excel",
-            }.get(target.suffix.lower(), "application/octet-stream")
+                ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
+                ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+                ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ".docm": "application/vnd.ms-word.document.macroEnabled.12",
+                ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                ".pptm": "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+            }.get(suffix, "application/octet-stream")
             data = base64.b64encode(target.read_bytes()).decode("ascii")
             return {
                 "ok": True,
@@ -8909,6 +8966,8 @@ class SessionManager:
                 [d] if (d := self.persona_skill_scope(task.agent)[0]) is not None else None
             ),
         )
+        # Same as get_engine: keep the task's persona id even if get_agent fell back.
+        engine.agent_name = task.agent  # type: ignore[attr-defined]
         # Observability (E1): this engine's turns and steps go to the server's recorder,
         # unless recording is off on this machine (OB-6): then new engines record nothing.
         engine.recorder = self.recorder if self.observability.settings.record else None
@@ -10953,6 +11012,8 @@ class SessionManager:
             }
             for r in self.session_store.list(workspace=ws)
             if not r.session_id.startswith("__")  # hide internal threads
+            # Mode-flip / folder-pick drafts: notices only, no user turn → hide from Recents.
+            and self.session_store.has_user_message(r.session_id)
         ]
 
     def _session_team_row(self, record: SessionRecord) -> dict[str, Any]:
@@ -11233,6 +11294,22 @@ class SessionManager:
                 str(body.get("token", "")),
                 scope=str(body.get("scope", "global") or "global"),
                 workspace=body.get("workspace") or None,
+                source=str(body.get("source", "") or ""),
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "skill": saved}
+
+    def rename_skill(self, name: str, body: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._scratch_workspace_error(body.get("workspace"))
+        if blocked:
+            return blocked
+        try:
+            saved = self.skill_store.rename(
+                name,
+                str(body.get("new_name", "") or ""),
+                scope=str(body.get("scope", "global") or "global"),
+                workspace=body.get("workspace") or None,
             )
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
@@ -11457,9 +11534,13 @@ def _artifact_kind(path: Path) -> str:
         return "image"
     if suffix == ".pdf":
         return "pdf"
-    if suffix in {".xlsx", ".xls"}:
+    if suffix in {".xlsx", ".xls", ".xlsm", ".ods"}:
         return "sheet"
-    if suffix in {".pptx", ".ppt", ".pptm", ".docx", ".doc", ".docm"}:
+    if suffix in {".docx", ".docm"}:
+        return "docx"
+    if suffix in {".pptx", ".pptm"}:
+        return "pptx"
+    if suffix in {".ppt", ".doc"}:
         return "office"
     if suffix in {".csv", ".tsv"}:
         return "csv"

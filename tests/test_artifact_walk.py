@@ -93,3 +93,27 @@ def test_intermediate_named_dumps_are_not_listed_as_artifacts(tmp_path):
     assert "tx_quote_raw.txt" not in names
     assert "analysis_tmp.csv" not in names
     assert "blob.json" not in names
+
+
+def test_process_helpers_listed_but_only_documents_marked_final(tmp_path):
+    """产出文件 keeps helpers; 最终产物 is documents / declared handoffs."""
+    ws = tmp_path / "scratch"
+    ws.mkdir()
+    (ws / "report.pdf").write_bytes(b"%PDF-1.4")
+    (ws / "export_report.py").write_text("print('handoff')\n", encoding="utf-8")
+    (ws / "verify_final.py").write_text("print(1)\n", encoding="utf-8")
+    (ws / "check_toc_numbers.py").write_text("print(1)\n", encoding="utf-8")
+    (ws / "build-docx.js").write_text("console.log(1)\n", encoding="utf-8")
+    (ws / "notes.md").write_text("# draft\n", encoding="utf-8")
+
+    m = SessionManager(data_dir=tmp_path / "data", workspace=str(ws))
+    arts = m.list_artifacts("s1")
+    by_name = {a["name"]: a for a in arts}
+    assert "report.pdf" in by_name and by_name["report.pdf"]["final"] is True
+    assert "export_report.py" in by_name and by_name["export_report.py"]["final"] is False
+    assert "verify_final.py" in by_name and by_name["verify_final.py"]["final"] is False
+    assert "check_toc_numbers.py" in by_name
+    assert "build-docx.js" in by_name
+    assert "notes.md" in by_name and by_name["notes.md"]["final"] is False
+    finals = [a["name"] for a in arts if a.get("final")]
+    assert finals == ["report.pdf"]

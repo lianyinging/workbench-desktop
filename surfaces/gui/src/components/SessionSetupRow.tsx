@@ -77,7 +77,7 @@ export function SessionSetupRow(props: Props) {
     const team = (p.team || "").trim().toLowerCase();
     if (team === "worker") return false;
     if (/-worker$/i.test(p.id)) return false;
-    if (/工人$/.test((p.name || "").trim())) return false;
+    if (/(-队友|队友|工人)$/.test((p.name || "").trim())) return false;
     return true;
   });
   const current = personas.find((p) => p.id === props.agent);

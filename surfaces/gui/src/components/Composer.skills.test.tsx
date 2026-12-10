@@ -92,20 +92,21 @@ describe("Composer / skills popup", () => {
     render(<Composer {...props()} />);
     setDraft("/");
     await screen.findByTestId("skill-popup");
-    expect(await screen.findByText("/weekly-report")).toBeTruthy();
-    expect(screen.getByText("/greet")).toBeTruthy();
-    expect(screen.queryByText("/muted-one")).toBeNull(); // muted → not offered
-    expect(screen.getByText("project")).toBeTruthy(); // scope badge
+    expect(await screen.findByText("weekly-report")).toBeTruthy();
+    expect(screen.getByText("greet")).toBeTruthy();
+    expect(screen.getByText("Monday status report")).toBeTruthy();
+    expect(screen.queryByText("muted-one")).toBeNull(); // muted → not offered
+    expect(screen.getByText(/技能 2|Skills 2/)).toBeTruthy();
   });
 
   it("filters as you type", async () => {
     stubFetch();
     render(<Composer {...props()} />);
     setDraft("/");
-    await screen.findByText("/weekly-report");
+    await screen.findByText("weekly-report");
     setDraft("/wee");
-    expect(screen.getByText("/weekly-report")).toBeTruthy();
-    expect(screen.queryByText("/greet")).toBeNull();
+    expect(screen.getByText("weekly-report")).toBeTruthy();
+    expect(screen.queryByText("greet")).toBeNull();
   });
 
   it("does NOT open for a mid-text slash", async () => {
@@ -137,7 +138,7 @@ describe("Composer / skills popup", () => {
     const p = props();
     render(<Composer {...p} />);
     setDraft("/wee");
-    await screen.findByText("/weekly-report");
+    await screen.findByText("weekly-report");
     fireEvent.keyDown(box(), { key: "Enter" }); // selects, does not send
     expect(p.onSend).not.toHaveBeenCalled();
     expect(box().querySelector(".composer-skill-chip")?.getAttribute("data-skill-name")).toBe(

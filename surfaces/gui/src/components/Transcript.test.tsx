@@ -426,3 +426,25 @@ describe("mode notice", () => {
     expect(document.getElementById("msg-m1")?.textContent).toContain("hi");
   });
 });
+
+describe("user bubble force-run skill chip", () => {
+  it("renders a leading /skill as a chip, not plain text", () => {
+    render(
+      <Transcript
+        items={[{ kind: "user", text: "/docx 基于具身智能输出一个word文档" }]}
+        onApprove={vi.fn()}
+      />,
+    );
+    const chip = screen.getByTestId("transcript-skill-chip");
+    expect(chip.textContent).toContain("docx");
+    expect(screen.getByText(/基于具身智能输出一个word文档/)).toBeTruthy();
+    // Raw "/docx …" must not appear as a single plain text node in the bubble.
+    expect(screen.queryByText(/^\/docx /)).toBeNull();
+    // Tip is body-fixed on hover (not clipped by bubble overflow).
+    expect(chip.getAttribute("aria-label") || "").toMatch(/docx|Word|文档/);
+    fireEvent.mouseEnter(chip);
+    const tip = document.querySelector(".skill-chip-tip-float");
+    expect(tip?.textContent).toMatch(/docx|Word|文档/);
+    fireEvent.mouseLeave(chip);
+  });
+});

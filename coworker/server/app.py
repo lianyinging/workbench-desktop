@@ -783,6 +783,10 @@ def create_app(manager: SessionManager) -> FastAPI:
     def move_skill(name: str, body: dict) -> dict[str, Any]:
         return manager.move_skill(name, body or {})
 
+    @app.post("/v1/skills/{name}/rename")
+    def rename_skill(name: str, body: dict) -> dict[str, Any]:
+        return manager.rename_skill(name, body or {})
+
     @app.post("/v1/skills/{name}/reveal")
     def reveal_skill(name: str, body: dict) -> dict[str, Any]:
         # §6 "Show folder": open the skill's folder in the OS file manager (local machine).
@@ -3711,7 +3715,11 @@ def create_app(manager: SessionManager) -> FastAPI:
                             # not activity (owner ruling 2026-08-24): the transcript
                             # records it, Recents doesn't reorder. The next real turn's
                             # checkpoint save bumps recency as usual.
-                            manager.save(session_id, engine, touch=False)
+                            # Idle drafts (no user turn yet): keep the notice in memory
+                            # only — saving here parks a pile of "New session" rows in
+                            # Recents every time the user flips 审批 before sending.
+                            if any(m.get("role") == "user" for m in (engine.messages or [])):
+                                manager.save(session_id, engine, touch=False)
                             manager.sync_cached_reviewers()
                             await manager.broadcast_session(
                                 session_id,

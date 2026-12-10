@@ -397,6 +397,92 @@ body {
 .coworker-kit-scroll-arrow--left { left: 4px; }
 .coworker-kit-scroll-arrow--right { right: 4px; }
 
+/* Skills market / installed: cards are chrome, not copyable prose — no I-beam / blue drag-select
+   (same hardening as .sidebar + .window-drag-label). WKWebView still shows a text cursor over
+   selectable-looking glyphs unless labels don't take hits; interactive controls re-enable. */
+[data-testid="skills-market-pane"],
+[data-testid="skills-market-installed"],
+[data-skills-scroll],
+[data-skills-body] {
+  cursor: default !important;
+}
+[data-testid="skills-market-pane"] *,
+[data-testid="skills-market-installed"] *,
+[data-skills-scroll],
+[data-skills-body],
+[data-skills-body] * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-user-drag: none;
+  cursor: default !important;
+}
+/* While LMB is down inside skills chrome, lock caret cursor for the whole drag. */
+html.skills-press-no-caret,
+html.skills-press-no-caret * {
+  cursor: default !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+.skills-chrome-card * {
+  pointer-events: none;
+}
+/* Only the actions cluster takes hits — keeps hover-only ⋯ from stealing title drags. */
+.skills-chrome-card .skills-card-actions,
+.skills-chrome-card .skills-card-actions *,
+.skills-chrome-card input,
+.skills-chrome-card [data-skills-overlay],
+.skills-chrome-card [data-skills-overlay] * {
+  pointer-events: auto;
+}
+.skills-chrome-card .skills-more-wrap {
+  pointer-events: none;
+}
+.skills-chrome-card:hover .skills-more-wrap,
+.skills-chrome-card .skills-more-wrap.is-open {
+  pointer-events: auto;
+}
+/* Guide strip rows are full-width buttons. */
+.skills-chrome-card.coworker-guide-card button {
+  pointer-events: auto;
+}
+[data-testid="skills-market-pane"] button:not(:disabled):not(.skills-cursor-default),
+[data-testid="skills-market-pane"] a,
+[data-testid="skills-market-pane"] [role="switch"]:not(:disabled),
+[data-testid="skills-market-pane"] [role="menuitem"],
+[data-testid="skills-market-installed"] button:not(:disabled):not(.skills-cursor-default),
+[data-testid="skills-market-installed"] a,
+[data-testid="skills-market-installed"] [role="switch"]:not(:disabled),
+[data-testid="skills-market-installed"] [role="menuitem"],
+html.skills-press-no-caret button:not(:disabled):not(.skills-cursor-default),
+html.skills-press-no-caret a,
+html.skills-press-no-caret [role="switch"]:not(:disabled),
+html.skills-press-no-caret [role="menuitem"] {
+  cursor: pointer !important;
+}
+[data-testid="skills-market-pane"] button:disabled:not(.skills-cursor-default),
+[data-testid="skills-market-installed"] button:disabled:not(.skills-cursor-default) {
+  cursor: not-allowed !important;
+}
+[data-testid="skills-market-pane"] .skills-cursor-default,
+[data-testid="skills-market-installed"] .skills-cursor-default {
+  cursor: default !important;
+}
+[data-testid="skills-market-pane"] input:not([type="checkbox"]):not([type="radio"]),
+[data-testid="skills-market-pane"] textarea,
+[data-testid="skills-market-installed"] input:not([type="checkbox"]):not([type="radio"]),
+[data-testid="skills-market-installed"] textarea {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  cursor: text !important;
+  -webkit-user-drag: auto;
+  pointer-events: auto;
+}
+[data-testid="skills-market-pane"] input[type="checkbox"],
+[data-testid="skills-market-installed"] input[type="checkbox"] {
+  cursor: pointer !important;
+  pointer-events: auto;
+}
+
 /* ---------- collapsible left nav (⌘B + hover-peek) ---------- */
 /* Collapsed: the grid column goes to 0 so the content reclaims the width; the sidebar slides
    off-screen. Hovering the left edge (.nav-hover-zone) adds .nav-peek, floating it back OVER the
@@ -1340,6 +1426,48 @@ button.btn.danger { color: var(--accent); }
   font-size: var(--fs-meta);
   color: var(--faint);
 }
+/* "/" skills — WorkBuddy-style: full-width, section count, name | human summary. */
+.composer-skill-popup {
+  left: 0;
+  right: 0;
+  width: auto;
+  max-height: min(360px, 48vh);
+  padding: 8px 6px 6px;
+}
+.composer-skill-popup .composer-skill-section {
+  padding: 4px 10px 8px;
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.01em;
+}
+.composer-skill-popup .composer-skill-row {
+  gap: 12px;
+  padding: 9px 10px;
+  align-items: baseline;
+}
+.composer-skill-popup .composer-skill-name {
+  flex: 0 1 38%;
+  max-width: 42%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--ink);
+  text-align: left;
+}
+.composer-skill-popup .composer-skill-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  text-align: left;
+}
 .composer.composer-cabin.cabin-flush-top { border-top-left-radius: 0; border-top-right-radius: 0; }
 .composer.composer-cabin:focus-within {
   border-color: var(--line-strong);
@@ -1491,6 +1619,7 @@ html[data-theme="dark"] .composer-mention-chip {
   box-sizing: border-box;
   line-height: 1.15;
   vertical-align: middle;
+  cursor: pointer;
   user-select: text;
   -webkit-user-select: text;
 }
@@ -1519,6 +1648,43 @@ html[data-theme="dark"] .composer-skill-chip {
 .composer-skill-chip:hover .composer-mention-chip-lead {
   background: rgb(var(--ink-rgb) / 0.08);
   color: var(--ink);
+}
+/* Skill chip description tip — body + fixed (escapes cabin / bubble overflow clip). */
+.skill-chip-tip-float {
+  display: none;
+  position: fixed;
+  z-index: 80;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #2b2b2b;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: normal;
+  text-align: left;
+  pointer-events: none;
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.45);
+  box-sizing: border-box;
+}
+.skill-chip-tip-float.is-visible {
+  display: block;
+}
+.skill-chip-tip-float::after {
+  content: "";
+  position: absolute;
+  left: var(--skill-tip-arrow-left, 50%);
+  margin-left: -5px;
+  border: 5px solid transparent;
+}
+.skill-chip-tip-float.is-above::after {
+  top: 100%;
+  border-top-color: #2b2b2b;
+}
+.skill-chip-tip-float.is-below::after {
+  bottom: 100%;
+  border-bottom-color: #2b2b2b;
 }
 /* WorkBuddy draft: media pills + text wrap; `@` chips live inside the editor. */
 .composer-draft {
@@ -2811,6 +2977,67 @@ html[data-theme="dark"] .artifact-board { background: #111317; }
 .artifact-open-prompt p { margin: 0; max-width: 280px; }
 /* pdf.js-rendered pages, stacked like a document scroll */
 .artifact-pdfjs { padding: 18px 16px; }
+.artifact-docx { min-height: 0; }
+.artifact-docx-body {
+  padding: 26px 28px 70px;
+  font-size: var(--fs-body);
+  line-height: 1.65;
+  color: var(--ink);
+  max-width: 52rem;
+}
+.artifact-docx-body h1 { font-size: 1.5em; font-weight: 700; margin: 0.8em 0 0.4em; }
+.artifact-docx-body h2 { font-size: 1.25em; font-weight: 650; margin: 1em 0 0.4em; }
+.artifact-docx-body h3 { font-size: 1.1em; font-weight: 600; margin: 0.9em 0 0.35em; }
+.artifact-docx-body p { margin: 0.55em 0; }
+.artifact-docx-body ul, .artifact-docx-body ol { margin: 0.45em 0; padding-left: 1.4em; }
+.artifact-docx-body table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.8em 0;
+  font-size: var(--fs-ui);
+}
+.artifact-docx-body th,
+.artifact-docx-body td {
+  border: 1px solid var(--line);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.artifact-docx-body img { max-width: 100%; height: auto; }
+.pptx-viewer { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.pptx-tabs { flex: none; }
+.pptx-slide {
+  flex: 1; min-height: 0; overflow: auto;
+  padding: 18px 22px 56px;
+}
+.pptx-slide-meta {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.pptx-slide-text { max-width: 44rem; }
+.pptx-slide-title {
+  font-size: 1.25em;
+  font-weight: 650;
+  margin: 0 0 0.7em;
+  color: var(--ink);
+}
+.pptx-slide-text p { margin: 0.4em 0; line-height: 1.55; color: var(--ink); }
+.pptx-slide-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.pptx-slide-image {
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+  object-fit: contain;
+  max-height: 220px;
+}
 .artifact-pdf-page {
   display: block; width: 100%; height: auto; margin: 0 auto 14px;
   border: 1px solid var(--line); border-radius: 4px; background: #fff;
@@ -3639,6 +3866,46 @@ html[data-theme="dark"] .attach-chip.pill {
   padding: 0;
   background: transparent;
   color: var(--ink);
+}
+/* Force-run `/skill` in the user bubble — same soft cobalt token as the composer chip. */
+.bubble-user .transcript-skill-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 4px 0 0;
+  padding: 1px 7px 1px 5px;
+  border-radius: 6px;
+  border: 1px solid rgb(var(--accent-rgb) / 0.28);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-ui);
+  line-height: 1.25;
+  vertical-align: middle;
+  max-width: min(220px, 70%);
+  box-sizing: border-box;
+  cursor: pointer;
+}
+html[data-theme="dark"] .bubble-user .transcript-skill-chip {
+  background: rgb(var(--accent-rgb) / 0.18);
+  border-color: rgb(var(--accent-rgb) / 0.4);
+}
+.bubble-user .transcript-skill-chip-mark {
+  flex: none;
+  color: var(--accent);
+  font-weight: 700;
+  line-height: 1;
+}
+.bubble-user .transcript-skill-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.bubble-user .transcript-skill-chip:last-child {
+  margin-right: 0;
 }
 .bubble-user.bubble-user-chips .bubble-attachments { margin-bottom: 0; justify-content: flex-end; }
 .bubble-user .attach-chip.pill.transcript-attach-chip {

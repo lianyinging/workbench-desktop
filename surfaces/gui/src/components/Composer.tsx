@@ -31,6 +31,7 @@ import {
   type SessionSkillRow,
   type SuggestedFile,
 } from "../api";
+import { skillDisplayTitle as skillSlashTitle, skillSlashSummary } from "../skillDisplay";
 import { formatTokens, totalTokens } from "../usage";
 import { clearDraft, loadDraft, saveDraft, type ComposerDraft } from "./composerDraft";
 import { Dropdown, type Option } from "./Dropdown";
@@ -289,9 +290,18 @@ export function Composer(props: Props) {
     !prefixIntact && props.sessionId && text.startsWith("/") && !/\s/.test(text.slice(1))
       ? text.slice(1).toLowerCase()
       : null;
-  const slashMatches = (slashSkills ?? []).filter((s) =>
-    s.name.toLowerCase().includes(slashQuery ?? ""),
-  );
+  const slashMatches = (slashSkills ?? []).filter((s) => {
+    const q = (slashQuery ?? "").trim().toLowerCase();
+    if (!q) return true;
+    const title = skillSlashTitle(s.name, s.description).toLowerCase();
+    const summary = skillSlashSummary(s.name, s.description).toLowerCase();
+    return (
+      s.name.toLowerCase().includes(q) ||
+      title.includes(q) ||
+      summary.includes(q) ||
+      (s.description || "").toLowerCase().includes(q)
+    );
+  });
   useEffect(() => {
     // Fetch on each popup open (fresh menu); drop when closed.
     if (slashQuery === null) {
@@ -1130,7 +1140,7 @@ export function Composer(props: Props) {
         {/* "/" force-run popup — floats above the cabin like the `@` file picker. */}
         {slashQuery !== null && (
           <div
-            className="composer-at-popup"
+            className="composer-at-popup composer-skill-popup"
             data-testid="skill-popup"
             role="listbox"
             aria-label={t("onmachine.composer.skills_aria")}
@@ -1140,26 +1150,36 @@ export function Composer(props: Props) {
             ) : slashMatches.length === 0 ? (
               <div className="px-2.5 py-2 text-meta text-faint">{t("onmachine.composer.skills_none")}</div>
             ) : (
-              slashMatches.map((s, i) => (
-                <button
-                  key={s.name}
-                  type="button"
-                  role="option"
-                  aria-selected={i === slashIndex}
-                  className={"composer-at-row" + (i === slashIndex ? " is-active" : "")}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setSlashIndex(i)}
-                  onClick={() => pickSkill(s)}
-                >
-                  <span className="composer-at-name text-accent">/{s.name}</span>
-                  <span className="composer-at-path" title={s.description}>
-                    {s.description}
-                  </span>
-                  <span className="text-label px-1.5 py-0.5 rounded-full border border-line text-faint shrink-0">
-                    {s.scope}
-                  </span>
-                </button>
-              ))
+              <>
+                <div className="composer-skill-section" aria-hidden="true">
+                  {t("onmachine.composer.skills_section", { count: slashMatches.length })}
+                </div>
+                {slashMatches.map((s, i) => {
+                  const title = skillSlashTitle(s.name, s.description);
+                  const summary = skillSlashSummary(s.name, s.description);
+                  return (
+                    <button
+                      key={s.name}
+                      type="button"
+                      role="option"
+                      aria-selected={i === slashIndex}
+                      aria-label={summary ? `${s.name} — ${summary}` : s.name}
+                      className={
+                        "composer-at-row composer-skill-row" + (i === slashIndex ? " is-active" : "")
+                      }
+                      title={s.description || s.name}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setSlashIndex(i)}
+                      onClick={() => pickSkill(s)}
+                    >
+                      <span className="composer-skill-name">{title}</span>
+                      {summary ? (
+                        <span className="composer-skill-summary">{summary}</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </>
             )}
           </div>
         )}

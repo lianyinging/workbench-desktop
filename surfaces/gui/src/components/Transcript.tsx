@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { getI18n, useTranslation } from "react-i18next";
 import type { ApprovalDecision, Attachment, Item } from "../types";
 import { shortArgs } from "./ApprovalCard";
@@ -14,6 +14,38 @@ import { turnForAnswer, type TurnFooter as TurnFooterData } from "../obs3";
 import { fileTypeIconUrl } from "../fileIcons";
 import { parsePlainToSegments } from "../composerMentionEditor";
 import { formatMessageTime } from "../formatMessageTime";
+import { skillChipTip, skillDisplayTitle } from "../skillDisplay";
+import { bindSkillChipTip } from "../skillChipTipFloat";
+
+/** Force-run display line is `/{skillKey}` or `/{skillKey} …` (App.send / turn_start.display). */
+function leadingForceRunSkill(text: string): string | null {
+  const m = text.match(/^\/([A-Za-z0-9][\w.-]*)(?:\s|$)/);
+  return m ? m[1] : null;
+}
+
+/** Same cobalt soft pill as the composer force-run chip — read-only in the bubble. */
+function TranscriptSkillChip({ name }: { name: string }) {
+  const tip = skillChipTip(name);
+  const chipRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    const el = chipRef.current;
+    if (!el || !tip) return;
+    return bindSkillChipTip(el, tip);
+  }, [tip]);
+  return (
+    <span
+      ref={chipRef}
+      className="transcript-skill-chip"
+      data-testid="transcript-skill-chip"
+      aria-label={tip ? `${skillDisplayTitle(name)}：${tip}` : skillDisplayTitle(name)}
+    >
+      <span className="transcript-skill-chip-mark" aria-hidden>
+        /
+      </span>
+      <span className="transcript-skill-chip-name">{skillDisplayTitle(name)}</span>
+    </span>
+  );
+}
 
 function isOpenableFilePath(path?: string): path is string {
   return !!path && !path.startsWith("inline:") && !path.startsWith("media:");
@@ -120,6 +152,7 @@ type UserBubbleParts = {
   pathMentions: { name: string; path: string }[];
   segments: ReturnType<typeof parsePlainToSegments> | null;
   hasInlineMentions: boolean;
+  hasSkillChip: boolean;
   leftover: Attachment[];
   /** True when the message is only file chips (no real prose) — skip solid bubble chrome. */
   chipOnly: boolean;
@@ -132,39 +165,50 @@ function userBubbleParts(text: string, attachments?: Attachment[]): UserBubblePa
     name: a.name,
     path: (a.path || "").trim() || `inline:${a.name}`,
   }));
-  const segments = pathMentions.length ? parsePlainToSegments(text, pathMentions) : null;
+  const skillName = leadingForceRunSkill(text);
+  const segments =
+    pathMentions.length || skillName
+      ? parsePlainToSegments(text, pathMentions, skillName)
+      : null;
   const hasInlineMentions = !!segments?.some((s) => s.type === "mention");
+  const hasSkillChip = !!segments?.some((s) => s.type === "skill");
   const mentionedNames = new Set(
     (segments || [])
       .filter((s): s is { type: "mention"; attachment: { name: string; path: string } } => s.type === "mention")
       .map((s) => s.attachment.name),
   );
   const leftover = atts.filter((a) => !(hasInlineMentions && mentionedNames.has(a.name)));
-  const prose = hasInlineMentions && segments
-    ? segments
-        .filter((s): s is { type: "text"; value: string } => s.type === "text")
-        .map((s) => s.value)
-        .join("")
-        .trim()
-    : text.trim();
+  const prose =
+    (hasInlineMentions || hasSkillChip) && segments
+      ? segments
+          .filter((s): s is { type: "text"; value: string } => s.type === "text")
+          .map((s) => s.value)
+          .join("")
+          .trim()
+      : text.trim();
   const hasFileChips =
     hasInlineMentions || leftover.some((a) => a.kind !== "image" || !a.data_url);
-  const chipOnly = !prose && hasFileChips && !leftover.some((a) => a.kind === "image" && !!a.data_url);
-  return { pathMentions, segments, hasInlineMentions, leftover, chipOnly };
+  const chipOnly =
+    !prose &&
+    (hasFileChips || hasSkillChip) &&
+    !leftover.some((a) => a.kind === "image" && !!a.data_url);
+  return { pathMentions, segments, hasInlineMentions, hasSkillChip, leftover, chipOnly };
 }
 
-/** User bubble body: inline `@file` chips matching the composer, plus remaining attachments. */
+/** User bubble body: inline `@file` / `/skill` chips matching the composer, plus remaining attachments. */
 function UserBubbleBody({ text, attachments }: { text: string; attachments?: Attachment[] }) {
-  const { segments, hasInlineMentions, leftover } = userBubbleParts(text, attachments);
+  const { segments, hasInlineMentions, hasSkillChip, leftover } = userBubbleParts(text, attachments);
   const byName = new Map((attachments || []).map((a) => [a.name, a]));
 
   let body: ReactNode = null;
-  if (hasInlineMentions && segments) {
-    // Typical @-chip messages are short; keep chips inline like the composer.
+  if ((hasInlineMentions || hasSkillChip) && segments) {
+    // Typical @-chip / skill-chip messages are short; keep chips inline like the composer.
     body = (
       <>
         {segments.map((seg, i) =>
-          seg.type === "mention" ? (
+          seg.type === "skill" ? (
+            <TranscriptSkillChip key={`s-${i}-${seg.name}`} name={seg.name} />
+          ) : seg.type === "mention" ? (
             <TranscriptFileChip
               key={`m-${i}-${seg.attachment.path}`}
               name={seg.attachment.name}

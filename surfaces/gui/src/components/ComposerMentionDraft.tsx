@@ -29,6 +29,8 @@ import {
   type MentionAttachment,
   type MentionSegment,
 } from "../composerMentionEditor";
+import { skillChipTip, skillDisplayTitle } from "../skillDisplay";
+import { bindSkillChipTip } from "../skillChipTipFloat";
 import { OPEN_ARTIFACT_EVENT } from "./Markdown";
 
 function isOpenableMentionPath(path?: string): path is string {
@@ -69,9 +71,13 @@ function createSkillChipElement(name: string, onRemove?: (chip: HTMLElement) => 
 
   const label = document.createElement("span");
   label.className = "composer-mention-chip-label";
-  label.textContent = name;
+  label.textContent = skillDisplayTitle(name);
 
   chip.append(lead, label);
+
+  // Body-fixed tip — draft / cabin overflow would clip an absolute child tip.
+  const tipText = skillChipTip(name);
+  if (tipText) bindSkillChipTip(chip, tipText);
   return chip;
 }
 

@@ -375,6 +375,7 @@ class SkillStore:
         *,
         scope: str = GLOBAL_SCOPE,
         workspace: Optional[str | Path] = None,
+        source: str = "",
     ) -> dict[str, Any]:
         staged = self._staging_dir / str(token)
         if not (staged / "SKILL.md").is_file():
@@ -388,7 +389,16 @@ class SkillStore:
         base.mkdir(parents=True, exist_ok=True)
         shutil.move(str(staged), str(folder))
         # Stamp provenance so the Settings screen can distinguish uploaded from local.
-        if not _frontmatter_source(folder / "SKILL.md"):
+        want_source = (source or "").strip() or _frontmatter_source(folder / "SKILL.md") or "uploaded"
+        if want_source != _frontmatter_source(folder / "SKILL.md"):
+            _write_skill_md(
+                folder,
+                name=name,
+                description=skill.description,
+                instructions=skill.instructions,
+                source=want_source,
+            )
+        elif not _frontmatter_source(folder / "SKILL.md"):
             _write_skill_md(
                 folder,
                 name=name,
@@ -397,6 +407,41 @@ class SkillStore:
                 source="uploaded",
             )
         return {"name": name, "scope": scope, "path": str(folder)}
+
+    def rename(
+        self,
+        name: str,
+        new_name: str,
+        *,
+        scope: str = GLOBAL_SCOPE,
+        workspace: Optional[str | Path] = None,
+    ) -> dict[str, Any]:
+        """Rename a skill folder and its frontmatter ``name`` (global/project scope)."""
+        old = validate_name(name)
+        fresh = validate_name(new_name)
+        if old == fresh:
+            base = self._base(scope, workspace)
+            folder = self._folder_of(base, old)
+            if not (folder / "SKILL.md").is_file():
+                raise ValueError(f"Skill '{old}' not found.")
+            return {"name": old, "scope": scope, "path": str(folder)}
+        base = self._base(scope, workspace)
+        src = self._folder_of(base, old)
+        if not (src / "SKILL.md").is_file():
+            raise ValueError(f"Skill '{old}' not found.")
+        dst = self._folder_of(base, fresh)
+        if (dst / "SKILL.md").is_file():
+            raise ValueError(f"A skill named '{fresh}' already exists.")
+        skill = _parse_skill(src / "SKILL.md")
+        shutil.move(str(src), str(dst))
+        _write_skill_md(
+            dst,
+            name=fresh,
+            description=skill.description,
+            instructions=skill.instructions,
+            source=_frontmatter_source(dst / "SKILL.md"),
+        )
+        return {"name": fresh, "scope": scope, "path": str(dst)}
 
     def discard_upload(self, token: str) -> None:
         staged = self._staging_dir / str(token)

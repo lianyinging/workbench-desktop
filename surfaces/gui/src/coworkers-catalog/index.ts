@@ -15,6 +15,8 @@ export {
   getCachedCoworkerCategories,
   getCachedCoworkerCarousels,
   syncAccessibleCoworkerPackages,
+  ensureCoworkerReady,
+  unwrapPackageZipBase64,
   COWORKERS_CHANGED,
 } from "./catalog";
 export { loadMcpAccess, getCachedMcpAccess, ensureOpcMcpProxy } from "./mcpAccess";

@@ -59,8 +59,8 @@ export function fullPersonaName(name?: string, id?: string, t?: TFunc): string {
   if (id === "cowork") return translate("personas.names.cowork", { defaultValue: "Coworker" });
   const n = (name || id || "").trim();
   if (id === "chat" || !n) return n;
-  // Admin / localized names (CJK, 同事/工人/主管) already read as a full label — don't suffix.
-  if (/[\u4e00-\u9fff]/.test(n) || /(同事|工人|主管|专家)$/.test(n)) return n;
+  // Admin / localized names (CJK, 同事/队友/主管) already read as a full label — don't suffix.
+  if (/[\u4e00-\u9fff]/.test(n) || /(同事|队友|工人|主管|专家)$/.test(n) || /-队友$/.test(n)) return n;
   return /coworker$/i.test(n) ? n : `${n} Coworker`;
 }
 

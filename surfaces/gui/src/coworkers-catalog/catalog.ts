@@ -94,6 +94,15 @@ function writeShaCache(personaKey: string, sha: string) {
   }
 }
 
+/** Admin may store `data:application/zip;base64,…` — strip before installPersona. */
+export function unwrapPackageZipBase64(raw: string): string {
+  const s = (raw || "").trim();
+  if (s.startsWith("data:") && s.includes(",")) {
+    return s.slice(s.indexOf(",") + 1).replace(/\s/g, "");
+  }
+  return s.replace(/\s/g, "");
+}
+
 export function getCachedCoworkerCategories(): CoworkerCategoryDto[] | null {
   if (categoryCache) return categoryCache;
   try {
@@ -251,7 +260,7 @@ function isWorkerPersona(id: string, team?: string | null, name?: string | null)
   const t = (team || "").trim().toLowerCase();
   if (t === "worker") return true;
   if (/-worker$/i.test(id)) return true;
-  return /工人$/.test((name || "").trim());
+  return /(-队友|队友|工人)$/.test((name || "").trim());
 }
 
 /** Admin-synced personas should land ready to use (not waiting on consent UI). */
@@ -305,6 +314,87 @@ async function revokeAdminPersona(
     }
   }
   return installedById;
+}
+
+/**
+ * Make sure one admin coworker is installed + enabled before「问一问」opens a session.
+ * Full catalog sync can quietly skip a package; this verifies the persona id is local.
+ */
+export async function ensureCoworkerReady(
+  personaKey: string,
+): Promise<{ ok: boolean; error?: string; personas?: Persona[] }> {
+  const key = personaKey.trim();
+  if (!key) return { ok: false, error: "missing persona" };
+
+  const token = getAccessToken();
+  if (!token) return { ok: false, error: "not signed in" };
+
+  await loadCoworkersCatalog({ force: true });
+  const remote = (getCachedCoworkers() ?? []).find((c) => c.personaKey === key);
+  if (!remote?.accessible) {
+    return { ok: false, error: "coworker not accessible" };
+  }
+  if (!remote.hasPackage || !remote.packageSha256) {
+    return { ok: false, error: "coworker package unavailable" };
+  }
+
+  try {
+    let index = await getPersonasIndex();
+    let local = index.personas.find((p) => p.id === key);
+    const cachedSha = readShaCache()[key];
+    const versionDrift = Boolean(
+      local?.version && remote.version && local.version !== remote.version,
+    );
+    const needInstall = !local || cachedSha !== remote.packageSha256 || versionDrift;
+
+    let personas = index.personas;
+    if (needInstall) {
+      const res = await loggedFetch(
+        `${getAdminBaseUrl()}/opc/desktop/coworkers/${encodeURIComponent(key)}/package`,
+        { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } },
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || (json && typeof json.code === "number" && json.code !== 200)) {
+        throw new Error((json && (json.msg || json.message)) || `HTTP ${res.status}`);
+      }
+      const pkg = (json?.data ?? {}) as CoworkerPackageDto;
+      const zipB64 = unwrapPackageZipBase64(pkg.packageZipBase64 || "");
+      if (!zipB64) {
+        return { ok: false, error: "empty coworker package" };
+      }
+
+      const installed = await installPersona({ zip_b64: zipB64, filename: `${key}.zip` });
+      if (!installed.ok) {
+        return { ok: false, error: installed.error || "install failed", personas: installed.personas };
+      }
+      writeShaCache(key, remote.packageSha256);
+      if (installed.personas) personas = installed.personas;
+      local = personas.find((p) => p.id === key);
+    }
+
+    if (!local) {
+      return { ok: false, error: `persona not registered: ${key}`, personas };
+    }
+
+    if (!local.enabled || !local.surfaced) {
+      const enabled = await updatePersona(key, { enabled: true, surfaced: true });
+      if (!enabled.ok) {
+        return {
+          ok: false,
+          error: enabled.error || `could not enable persona: ${key}`,
+          personas: enabled.personas || personas,
+        };
+      }
+      personas = enabled.personas || personas;
+    }
+
+    return { ok: true, personas };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /** Install or refresh packages for subscribed coworkers; revoke local copies that lost access. */
@@ -374,7 +464,7 @@ export async function syncAccessibleCoworkerPackages(): Promise<void> {
           throw new Error((json && (json.msg || json.message)) || `HTTP ${res.status}`);
         }
         const pkg = (json?.data ?? {}) as CoworkerPackageDto;
-        const zipB64 = pkg.packageZipBase64;
+        const zipB64 = unwrapPackageZipBase64(pkg.packageZipBase64 || "");
         if (!zipB64) continue;
 
         const r = await installPersona({ zip_b64: zipB64, filename: `${key}.zip` });

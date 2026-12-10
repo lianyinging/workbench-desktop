@@ -20,7 +20,6 @@ import {
   updateMemory,
   getSettings,
   getPersonas,
-  updatePersona,
   getInbox,
   getAttendance,
   PERSONAS_CHANGED,
@@ -115,7 +114,7 @@ import {
   loadCoworkersCatalog,
   loadMcpAccess,
   ensureOpcMcpProxy,
-  syncAccessibleCoworkerPackages,
+  ensureCoworkerReady,
 } from "./coworkers-catalog";
 import { RightRail } from "./components/RightRail";
 import { SettingsView, type SetTab } from "./components/SettingsView";
@@ -1133,6 +1132,8 @@ export function App() {
           if (typeof d.branch === "string") setBranch(d.branch || null);
           setSessionRefused(false);
           setConnected(true);
+          // Session persona is server-owned after connect/reconnect (「问一问」+ refresh).
+          if (typeof d.agent === "string" && d.agent) setAgent(d.agent);
           if (d.model) setModel(d.model);
           if (d.mode) setMode(d.mode);
           if (d.command_trust?.required) setWorkspaceTrustRequest(d.command_trust);
@@ -2103,12 +2104,22 @@ export function App() {
   // UX-029: the setup row's folder chip — bind the draft to a folder before the first
   // message. A fresh id re-triggers the connection effect with the folder attached.
   const pickDraftFolder = (path: string, b?: string | null) => {
+    const prevId = sessionId;
+    // Folder pick mints a new draft id; drop the abandoned idle one so Recents
+    // doesn't fill with "New session" rows from 审批/工作区 toggling.
+    const idleDraft =
+      !items.some((it) => it.kind === "user") && !prevId.startsWith("__");
     setWorkspace(path);
     setBranch(b ?? null);
     setDraftFolderPicked(true);
     setTempWorkspace(false);
     setSessionId(newId());
     getRecentWorkspaces().then(setProjects).catch(() => {});
+    if (idleDraft) {
+      void deleteSession(prevId)
+        .then(() => refreshSessions())
+        .catch(() => {});
+    }
   };
   // UX-029 send-time dialog resolutions: bind the folder, park the stashed message for
   // the reconnect's onOpen, and let it fly. The user's send already happened — no second
@@ -2786,10 +2797,9 @@ export function App() {
           askHandoff={askHandoff}
           onOpenPersona={(id) => openPersona(id, "coworkerKit")}
           onAskCoworker={(personaId, prompt) => {
-            // Sync package → enable → new session as this coworker → park sample in composer.
-            // Without sync, catalog label can show「股票同事」while the picker still only
-            // has builtin「同事」(persona never installed). Do not auto-send.
-            // Loading splash covers only the kit pane (sidebar stays).
+            // Install+enable this persona, then open a draft as that coworker.
+            // Must succeed before the session opens — otherwise the engine falls back
+            // to builtin cowork and the first save stamps agent=cowork (reopen shows「同事」).
             const remote = (getCachedCoworkers() ?? []).find((c) => c.personaKey === personaId);
             const handoffName = coworkerDisplayName({
               id: personaId,
@@ -2798,18 +2808,21 @@ export function App() {
             });
             setAskHandoff({ name: handoffName });
             void (async () => {
-              try {
-                await loadCoworkersCatalog({ force: true });
-                await syncAccessibleCoworkerPackages();
-                const res = await updatePersona(personaId, { enabled: true, surfaced: true });
-                if (res.personas) setPersonas(res.personas);
-                else loadPersonas();
-              } catch {
-                loadPersonas();
-              } finally {
-                startNewSession(personaId);
-                if (prompt.trim()) prefillComposer(prompt);
-                setAskHandoff(null);
+              const ready = await ensureCoworkerReady(personaId);
+              if (ready.personas) setPersonas(ready.personas);
+              else loadPersonas();
+              setAskHandoff(null);
+              // Always open the draft — backend stamps the requested persona id even if
+              // install lagged. Surface install problems inside the session, not by staying put.
+              startNewSession(personaId);
+              if (prompt.trim()) prefillComposer(prompt);
+              if (!ready.ok) {
+                setModeChromeTip({
+                  text: t("app.ask_ready_failed", {
+                    name: handoffName,
+                    error: ready.error || "unknown",
+                  }),
+                });
               }
             })();
           }}
@@ -2820,6 +2833,12 @@ export function App() {
                 ? t("app.build_skill_prefill", { description })
                 : t("app.build_skill_prefill_empty"),
             );
+          }}
+          onAskSkill={(skillName) => {
+            const name = skillName.trim();
+            if (!name) return;
+            startNewSession();
+            prefillComposer(`/${name} `);
           }}
           onConfigureConnector={(name) => openSettings(name === "github" ? "github" : "slack")}
         />

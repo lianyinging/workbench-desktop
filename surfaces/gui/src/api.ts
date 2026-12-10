@@ -568,6 +568,8 @@ export interface ArtifactInfo {
   kind: "markdown" | "html" | "image" | "code" | "text" | string;
   size: number;
   modified_at: number;
+  // True for the 最终产物 menu: declared artifact: handoff or document kind.
+  final?: boolean;
   // Which rail surface opened it — drives the viewer's breadcrumb ("Artifacts" vs
   // "Files"). Absent = artifacts (UX-037).
   origin?: "artifacts" | "files";
@@ -2096,8 +2098,26 @@ export async function confirmSkillUpload(
   scope: "global" | "project" = "global",
   workspace?: string,
   machineId?: string | null,
+  source?: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch(skillUrl("/upload/confirm", machineId), jsonPost({ token, scope, workspace }));
+  const res = await fetch(
+    skillUrl("/upload/confirm", machineId),
+    jsonPost({ token, scope, workspace, source: source || undefined }),
+  );
+  return res.json();
+}
+
+export async function renameSkill(
+  name: string,
+  newName: string,
+  scope: "global" | "project" = "global",
+  workspace?: string,
+  machineId?: string | null,
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch(
+    skillUrl(`/${encodeURIComponent(name)}/rename`, machineId),
+    jsonPost({ new_name: newName, scope, workspace }),
+  );
   return res.json();
 }
 

@@ -121,5 +121,8 @@ export async function loginWithPassword(username: string, password: string): Pro
       void loadMcpAccess({ force: true }).then(() => ensureOpcMcpProxy());
     },
   );
+  void import("./skills-catalog").then(({ loadSkillsCatalog, revokeInaccessibleAdminSkills }) => {
+    void loadSkillsCatalog({ force: true }).then(() => revokeInaccessibleAdminSkills());
+  });
   return account;
 }

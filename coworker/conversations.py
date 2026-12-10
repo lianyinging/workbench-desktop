@@ -530,6 +530,22 @@ class ConversationStore:
             )
             self._conn.commit()
 
+    def has_user_message(self, session_id: str) -> bool:
+        """True when the transcript has at least one user turn (not just mode notices)."""
+        path = self._file(session_id)
+        if not path.is_file():
+            return False
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                # Cheap scan — avoid full json.loads for every Recents refresh.
+                if '"role": "user"' in line or '"role":"user"' in line:
+                    return True
+        except OSError:
+            return False
+        return False
+
     def list(self, *, workspace: Optional[str] = None) -> list[SessionRecord]:
         with self._lock:
             if workspace is None:

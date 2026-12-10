@@ -37,7 +37,7 @@ function isTeamWorker(p: Persona): boolean {
   const team = (p.team || "").trim().toLowerCase();
   if (team === "worker") return true;
   if (/-worker$/i.test(p.id)) return true;
-  return /工人$/.test((p.name || "").trim());
+  return /(-队友|队友|工人)$/.test((p.name || "").trim());
 }
 
 // Personas management (UX-035): type filter in the page head (All / General /

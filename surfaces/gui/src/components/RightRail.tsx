@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { SessionSandbox } from "./SandboxChip";
 import { useTranslation } from "react-i18next";
-// Emits the asset URL only; the worker itself loads lazily with the pdfjs chunk.
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
   getAgentTasks,
   getArtifacts,
@@ -43,7 +41,7 @@ const MAX_ARTIFACT_TABS = 8;
 /** Tab opened via "+" — home: quick actions + artifacts list (not the session rail). */
 const RAIL_PANEL_TAB = "__rail_panel__";
 
-type Panel = "context" | "progress" | "trace" | "agents" | "artifacts" | "board" | "journal" | "team" | "files";
+type Panel = "context" | "progress" | "trace" | "agents" | "artifacts" | "finals" | "board" | "journal" | "team" | "files";
 
 // Quiet file-type icons for the artifact list (the colored kind pills read as noisy).
 function kindIcon(kind: string): "file" | "fileCode" | "image" | "table" | "folder" {
@@ -61,8 +59,12 @@ function kindFromPath(path: string): string {
   if (["png", "jpg", "jpeg", "gif", "svg", "webp"].includes(ext)) return "image";
   if (["html", "htm"].includes(ext)) return "html";
   if (ext === "md") return "markdown";
-  if (ext === "csv") return "csv";
+  if (["csv", "tsv"].includes(ext)) return "csv";
   if (ext === "pdf") return "pdf";
+  if (["docx", "docm"].includes(ext)) return "docx";
+  if (["xlsx", "xls", "xlsm", "ods"].includes(ext)) return "sheet";
+  if (["pptx", "pptm"].includes(ext)) return "pptx";
+  if (["ppt", "doc"].includes(ext)) return "office";
   if (["py", "js", "ts", "tsx", "jsx", "json", "sh", "css"].includes(ext)) return "code";
   return "text";
 }
@@ -210,6 +212,7 @@ export function RightRail({
     trace: false,
     agents: false,
     artifacts: false,
+    finals: false,
     board: false,
     journal: false,
     team: false,
@@ -230,6 +233,7 @@ export function RightRail({
     setOpen((prev) => ({ ...prev, board: true }));
   }, [openBoardKey]);
   const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
+  const finalArtifacts = artifacts.filter((a) => a.final);
   // UX-037 Files: the session's roots (workspace/scratch/grants) — the entry points of
   // the file explorer.
   const [rootDirs, setRootDirs] = useState<RootInfo[]>([]);
@@ -696,6 +700,46 @@ export function RightRail({
           <div className="rail-zone rail-zone-work">
             <div className="rail-zone-label">{t("rail.zone_work")}</div>
             {showArtifacts && (
+            <>
+            <RailSection
+              title={t("rail.finals_title")}
+              summary={finalArtifacts.length ? String(finalArtifacts.length) : undefined}
+              open={open.finals}
+              onToggle={() => setOpen({ ...open, finals: !open.finals })}
+              action={
+                <>
+                  {finalArtifacts.length > 0 && (
+                    <button
+                      className="rail-mini-btn"
+                      onClick={(e) => { e.stopPropagation(); revealArtifact(sessionId, finalArtifacts[0].path, "reveal"); }}
+                      title={t("rail.show_folder")}
+                    >
+                      <Icon name="folder" size={13} />
+                    </button>
+                  )}
+                  <button className="rail-mini-btn" onClick={(e) => { e.stopPropagation(); refreshArtifacts(); }} title={t("rail.refresh")}><Icon name="refresh" size={13} /></button>
+                </>
+              }
+            >
+              {finalArtifacts.length === 0 ? (
+                <div className="rail-muted">{t("rail.finals_empty")}</div>
+              ) : (
+                <div className="artifact-list" data-testid="final-artifact-list">
+                  {finalArtifacts.slice(0, 16).map((a) => (
+                    <button className="artifact-row" key={`final-${a.path}`} onClick={() => openArtifactTab(a)}>
+                      <span className="artifact-ico" title={a.kind}>
+                        <Icon name={kindIcon(a.kind)} size={17} />
+                      </span>
+                      <span className="artifact-name">
+                        {a.name}
+                        <span className="artifact-row-meta">{formatBytes(a.size)} · {formatTime(a.modified_at)}</span>
+                      </span>
+                      <span className="artifact-open">{t("rail.open")}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </RailSection>
             <RailSection
               title={t("rail.artifacts_title")}
               summary={artifacts.length ? String(artifacts.length) : undefined}
@@ -719,7 +763,7 @@ export function RightRail({
               {artifacts.length === 0 ? (
                 <div className="rail-muted">{t("rail.artifacts_empty")}</div>
               ) : (
-                <div className="artifact-list">
+                <div className="artifact-list" data-testid="artifact-list">
                   {artifacts.slice(0, 16).map((a) => (
                     <button className="artifact-row" key={a.path} onClick={() => openArtifactTab(a)}>
                       <span className="artifact-ico" title={a.kind}>
@@ -735,6 +779,7 @@ export function RightRail({
                 </div>
               )}
             </RailSection>
+            </>
             )}
 
             {rootDirs.length > 0 && (
@@ -991,18 +1036,19 @@ function ArtifactHomePanel({
   onOpenArtifact: (a: ArtifactInfo) => void;
 }) {
   const { t } = useTranslation();
-  const [listOpen, setListOpen] = useState(true);
+  const [finalsOpen, setFinalsOpen] = useState(true);
+  const finalArtifacts = artifacts.filter((a) => a.final);
 
   const openBrowser = () => {
     const target =
-      artifacts.find((a) => a.kind === "html") ||
-      artifacts.find((a) => a.kind === "image") ||
-      artifacts[0];
+      finalArtifacts.find((a) => a.kind === "html") ||
+      finalArtifacts.find((a) => a.kind === "image") ||
+      finalArtifacts[0];
     if (target) void revealArtifact(sessionId, target.path, "open");
   };
 
   const viewFolder = () => {
-    if (artifacts[0]) void revealArtifact(sessionId, artifacts[0].path, "reveal");
+    if (finalArtifacts[0]) void revealArtifact(sessionId, finalArtifacts[0].path, "reveal");
   };
 
   const actions: {
@@ -1017,14 +1063,14 @@ function ArtifactHomePanel({
       icon: "panelOpen",
       label: t("rail.home_open_browser"),
       onClick: openBrowser,
-      disabled: artifacts.length === 0,
+      disabled: finalArtifacts.length === 0,
     },
     {
       id: "folder",
       icon: "folder",
       label: t("rail.home_view_folder"),
       onClick: viewFolder,
-      disabled: artifacts.length === 0,
+      disabled: finalArtifacts.length === 0,
     },
     {
       id: "changes",
@@ -1064,22 +1110,22 @@ function ArtifactHomePanel({
         <button
           type="button"
           className="artifact-home-section-head"
-          data-testid="artifact-home-artifacts-toggle"
-          aria-expanded={listOpen}
-          onClick={() => setListOpen((v) => !v)}
+          data-testid="artifact-home-finals-toggle"
+          aria-expanded={finalsOpen}
+          onClick={() => setFinalsOpen((v) => !v)}
         >
-          <Icon name={listOpen ? "chevronDown" : "chevronRight"} size={14} />
+          <Icon name={finalsOpen ? "chevronDown" : "chevronRight"} size={14} />
           <span>
-            {t("rail.home_artifacts")}
-            {artifacts.length ? ` (${artifacts.length})` : ""}
+            {t("rail.finals_title")}
+            {finalArtifacts.length ? ` (${finalArtifacts.length})` : ""}
           </span>
         </button>
-        {listOpen && (
-          <div className="artifact-home-list" data-testid="artifact-home-list">
-            {artifacts.length === 0 ? (
-              <div className="rail-muted">{t("rail.home_artifacts_empty")}</div>
+        {finalsOpen && (
+          <div className="artifact-home-list" data-testid="artifact-home-finals-list">
+            {finalArtifacts.length === 0 ? (
+              <div className="rail-muted">{t("rail.finals_empty")}</div>
             ) : (
-              artifacts.map((a) => (
+              finalArtifacts.map((a) => (
                 <button
                   key={a.path}
                   type="button"
@@ -1291,7 +1337,12 @@ function ArtifactViewer({
   const isHtml = !!artifact && content?.kind === "html" && !content.error;
   const isImage = !!artifact && content?.kind === "image" && !content.error;
   const isFolder = !!artifact && (content?.kind === "folder" || artifact.kind === "folder") && !content?.error;
-  const isApp = content?.kind === "sheet" || content?.kind === "pdf" || content?.kind === "office";
+  const isApp =
+    content?.kind === "sheet" ||
+    content?.kind === "pdf" ||
+    content?.kind === "docx" ||
+    content?.kind === "pptx" ||
+    content?.kind === "office";
   const copyableText = typeof content?.content === "string" && !content?.error;
   const item = (
     testid: string,
@@ -1570,10 +1621,18 @@ function ArtifactViewer({
               <ImageCanvasPreview src={content.data_url || ""} absPath={artifact.abs_path} />
             ) : content.kind === "pdf" ? (
               <PdfViewer dataUrl={content.data_url || ""} />
+            ) : content.kind === "docx" ||
+              (isWordOpenXml(artifact.name) &&
+                (content.kind === "office" || !!content.data_url || !!artifact.abs_path)) ? (
+              <DocxViewer dataUrl={content.data_url || ""} absPath={artifact.abs_path} />
+            ) : content.kind === "pptx" ||
+              (isPptOpenXml(artifact.name) &&
+                (content.kind === "office" || !!content.data_url || !!artifact.abs_path)) ? (
+              <PptxViewer dataUrl={content.data_url || ""} absPath={artifact.abs_path} />
             ) : content.kind === "csv" ? (
               <CsvTable text={content.content || ""} />
-            ) : content.kind === "sheet" ? (
-              <SheetViewer dataUrl={content.data_url || ""} />
+            ) : content.kind === "sheet" || isSheetFile(artifact.name) ? (
+              <SheetViewer dataUrl={content.data_url || ""} absPath={artifact.abs_path} />
             ) : content.kind === "folder" ? (
               <FolderBrowser
                 path={artifact.path}
@@ -1585,7 +1644,16 @@ function ArtifactViewer({
             ) : content.kind === "office" ? (
               <div className="artifact-open-prompt">
                 <Icon name="panelOpen" size={28} />
-                <p>{t("rail.office_no_preview", { type: /\.pptx?$/i.test(artifact.name) ? "PowerPoint" : "Word" })}</p>
+                <p>
+                  {t("rail.office_no_preview", {
+                    type: /\.ppt$/i.test(artifact.name)
+                      ? "PowerPoint"
+                      : /\.doc$/i.test(artifact.name)
+                        ? "Word"
+                        : "Office",
+                  })}
+                </p>
+                <p className="rail-muted">{t("rail.office_supported_hint")}</p>
                 <button className="btn sm" onClick={() => revealArtifact(sessionId, artifact.path, "open")}>
                   {t("rail.open_in_default")}
                 </button>
@@ -1674,9 +1742,208 @@ function CsvTable({ text }: { text: string }) {
 
 // xlsx/xls preview via SheetJS (loaded on demand — it's a heavy module): sheet tabs + a capped
 // grid. Real spreadsheet work belongs in Numbers/Excel via "Open in default app".
-// WKWebView has no inline PDF plugin (<embed> shows a gray pane in the Tauri shell), so we
-// rasterize pages with pdf.js onto stacked canvases — same lazy-chunk pattern as SheetViewer.
+/** Older WKWebView (e.g. macOS Monterey) has no Promise.withResolvers — pdf.js needs it. */
+function ensurePromiseWithResolvers() {
+  const P = Promise as typeof Promise & {
+    withResolvers?: <T>() => {
+      promise: Promise<T>;
+      resolve: (value: T | PromiseLike<T>) => void;
+      reject: (reason?: unknown) => void;
+    };
+  };
+  if (typeof P.withResolvers === "function") return;
+  P.withResolvers = function withResolvers<T>() {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+}
+
+/**
+ * PDF preview for Tauri WKWebView.
+ *
+ * Market options surveyed:
+ * - Native `<iframe>` / `<embed>`: gray pane in WKWebView (no PDF plugin) — unusable here.
+ * - react-pdf / raw pdfjs-dist + Web Worker: mainstream on web, but Tauri often fails on
+ *   `.mjs` worker MIME / module-worker handshake → "fake worker failed: Unexpected token '{'".
+ * - Commercial (Apryse / PSPDFKit): overkill for rail preview.
+ * - Main-thread pdf.js (GitCat / Graphium pattern): import worker module so
+ *   `globalThis.pdfjsWorker` is set → pdf.js uses inline fake worker, no Worker spawn.
+ */
+const PDF_PREVIEW_MAX_PAGES = 40;
+
 function PdfViewer({ dataUrl }: { dataUrl: string }) {
+  const { t } = useTranslation();
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [truncatedNote, setTruncatedNote] = useState("");
+  const holder = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError("");
+    setLoading(true);
+    setTruncatedNote("");
+    const base64 = dataUrl.split(",")[1] || "";
+    ensurePromiseWithResolvers();
+    (async () => {
+      // Register WorkerMessageHandler on the main thread BEFORE getDocument — skips broken Worker.
+      await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
+      const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const doc = await pdfjs.getDocument({ data: bytes }).promise;
+      const el = holder.current;
+      if (cancelled || !el) return;
+      el.innerHTML = "";
+      const width = el.clientWidth || 640;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const total = doc.numPages;
+      const pages = Math.min(total, PDF_PREVIEW_MAX_PAGES);
+      if (total > pages) {
+        setTruncatedNote(t("rail.pdf_truncated", { shown: pages, total }));
+      }
+      for (let i = 1; i <= pages; i++) {
+        const page = await doc.getPage(i);
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: (width / base.width) * dpr });
+        const canvas = document.createElement("canvas");
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        canvas.className = "artifact-pdf-page";
+        await page.render({ canvasContext: canvas.getContext("2d")!, viewport }).promise;
+        if (cancelled) return;
+        el.appendChild(canvas);
+      }
+      if (!cancelled) setLoading(false);
+    })().catch((e) => {
+      if (!cancelled) setError(String(e?.message || e));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dataUrl, t]);
+
+  if (error) return <div className="rail-error artifact-table-note">{t("rail.pdf_error", { error })}</div>;
+  return (
+    <div className="artifact-pdfjs">
+      {loading && <div className="rail-muted artifact-table-note">{t("rail.pdf_rendering")}</div>}
+      <div ref={holder} />
+      {truncatedNote ? <div className="rail-muted artifact-table-note">{truncatedNote}</div> : null}
+    </div>
+  );
+}
+
+function isWordOpenXml(name: string): boolean {
+  return /\.docx$/i.test(name) || /\.docm$/i.test(name);
+}
+
+function isPptOpenXml(name: string): boolean {
+  return /\.pptx$/i.test(name) || /\.pptm$/i.test(name);
+}
+
+function isSheetFile(name: string): boolean {
+  return /\.(xlsx|xls|xlsm|ods)$/i.test(name);
+}
+
+async function arrayBufferFromBinarySource(dataUrl: string, absPath?: string): Promise<ArrayBuffer> {
+  const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] || "" : "";
+  if (base64) {
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  }
+  const path = (absPath || "").trim();
+  if (!path) throw new Error("missing document bytes");
+  const convert = (globalThis as { __TAURI__?: { core?: { convertFileSrc?: (p: string) => string } } })
+    .__TAURI__?.core?.convertFileSrc;
+  const url =
+    typeof convert === "function"
+      ? convert(path)
+      : path.startsWith("/")
+        ? `file://${encodeURI(path)}`
+        : `file:///${encodeURI(path.replace(/\\/g, "/"))}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`failed to load file (${res.status})`);
+  return res.arrayBuffer();
+}
+
+function mediaMimeFromPath(path: string): string {
+  const ext = (path.split(".").pop() || "").toLowerCase();
+  if (ext === "png") return "image/png";
+  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+  if (ext === "gif") return "image/gif";
+  if (ext === "webp") return "image/webp";
+  if (ext === "emf" || ext === "wmf") return "";
+  return "image/png";
+}
+
+type PptxSlide = { label: string; lines: string[]; images: string[] };
+
+async function parsePptxSlides(ab: ArrayBuffer): Promise<PptxSlide[]> {
+  const JSZip = (await import("jszip")).default;
+  const zip = await JSZip.loadAsync(ab);
+  const slideNames = Object.keys(zip.files)
+    .filter((n) => /^ppt\/slides\/slide\d+\.xml$/i.test(n))
+    .sort((a, b) => {
+      const na = Number(/slide(\d+)/i.exec(a)?.[1] || 0);
+      const nb = Number(/slide(\d+)/i.exec(b)?.[1] || 0);
+      return na - nb;
+    });
+
+  const slides: PptxSlide[] = [];
+  for (const name of slideNames) {
+    const file = zip.file(name);
+    if (!file) continue;
+    const xml = await file.async("string");
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const lines = Array.from(doc.getElementsByTagName("a:t"))
+      .map((n) => (n.textContent || "").trim())
+      .filter(Boolean);
+    // Dedupe consecutive identical runs (common in PPTX text runs).
+    const deduped: string[] = [];
+    for (const line of lines) {
+      if (deduped[deduped.length - 1] !== line) deduped.push(line);
+    }
+
+    const images: string[] = [];
+    const relPath = name.replace(/^(ppt\/slides\/)(slide\d+\.xml)$/i, "$1_rels/$2.rels");
+    const relFile = zip.file(relPath);
+    if (relFile) {
+      const relXml = await relFile.async("string");
+      const relDoc = new DOMParser().parseFromString(relXml, "application/xml");
+      for (const rel of Array.from(relDoc.getElementsByTagName("Relationship"))) {
+        const type = rel.getAttribute("Type") || "";
+        const target = (rel.getAttribute("Target") || "").replace(/\\/g, "/");
+        if (!type.includes("/image") || !target) continue;
+        let resolved = target;
+        if (target.startsWith("/")) resolved = target.replace(/^\/+/, "");
+        else if (target.startsWith("../")) resolved = `ppt/${target.replace(/^\.\.\//, "")}`;
+        else resolved = `ppt/slides/${target}`;
+        const media = zip.file(resolved);
+        if (!media) continue;
+        const mime = mediaMimeFromPath(resolved);
+        if (!mime) continue;
+        const b64 = await media.async("base64");
+        images.push(`data:${mime};base64,${b64}`);
+        if (images.length >= 8) break;
+      }
+    }
+
+    const idx = slides.length + 1;
+    slides.push({
+      label: deduped[0] ? `${idx}. ${deduped[0].slice(0, 36)}` : `Slide ${idx}`,
+      lines: deduped,
+      images,
+    });
+  }
+  return slides;
+}
+
+/** Word (.docx) preview via mammoth → HTML (layout approx.; open in Word for fidelity). */
+function DocxViewer({ dataUrl, absPath }: { dataUrl: string; absPath?: string }) {
   const { t } = useTranslation();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -1686,47 +1953,111 @@ function PdfViewer({ dataUrl }: { dataUrl: string }) {
     let cancelled = false;
     setError("");
     setLoading(true);
-    const base64 = dataUrl.split(",")[1] || "";
-    import("pdfjs-dist")
-      .then(async (pdfjs) => {
-        pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-        const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-        const doc = await pdfjs.getDocument({ data: bytes }).promise;
+    if (holder.current) holder.current.innerHTML = "";
+    import("mammoth")
+      .then(async (mammoth) => {
+        const ab = await arrayBufferFromBinarySource(dataUrl, absPath);
+        const result = await mammoth.convertToHtml({ arrayBuffer: ab });
+        if (cancelled) return;
         const el = holder.current;
-        if (cancelled || !el) return;
-        el.innerHTML = "";
-        const width = el.clientWidth || 640;
-        const dpr = window.devicePixelRatio || 1;
-        for (let i = 1; i <= doc.numPages; i++) {
-          const page = await doc.getPage(i);
-          const base = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: (width / base.width) * dpr });
-          const canvas = document.createElement("canvas");
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          canvas.className = "artifact-pdf-page";
-          await page.render({ canvasContext: canvas.getContext("2d")!, viewport }).promise;
-          if (cancelled) return;
-          el.appendChild(canvas);
-        }
+        if (!el) return;
+        el.innerHTML = result.value || `<p class="rail-muted">${t("rail.docx_empty")}</p>`;
         setLoading(false);
       })
-      .catch((e) => !cancelled && setError(String(e?.message || e)));
+      .catch((e) => {
+        if (cancelled) return;
+        setLoading(false);
+        setError(String(e?.message || e));
+      });
     return () => {
       cancelled = true;
     };
-  }, [dataUrl]);
+  }, [dataUrl, absPath, t]);
 
-  if (error) return <div className="rail-error artifact-table-note">{t("rail.pdf_error", { error })}</div>;
+  if (error) return <div className="rail-error artifact-table-note">{t("rail.docx_error", { error })}</div>;
   return (
-    <div className="artifact-pdfjs">
-      {loading && <div className="rail-muted artifact-table-note">{t("rail.pdf_rendering")}</div>}
-      <div ref={holder} />
+    <div className="artifact-docx">
+      {loading && <div className="rail-muted artifact-table-note">{t("rail.docx_rendering")}</div>}
+      <div className="artifact-docx-body" ref={holder} />
     </div>
   );
 }
 
-function SheetViewer({ dataUrl }: { dataUrl: string }) {
+/** PowerPoint (.pptx) preview: slide text + embedded images (layout approx.). */
+function PptxViewer({ dataUrl, absPath }: { dataUrl: string; absPath?: string }) {
+  const { t } = useTranslation();
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [slides, setSlides] = useState<PptxSlide[] | null>(null);
+  const [active, setActive] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError("");
+    setLoading(true);
+    setSlides(null);
+    setActive(0);
+    arrayBufferFromBinarySource(dataUrl, absPath)
+      .then((ab) => parsePptxSlides(ab))
+      .then((parsed) => {
+        if (cancelled) return;
+        setSlides(parsed);
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setLoading(false);
+        setError(String(e?.message || e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dataUrl, absPath]);
+
+  if (error) return <div className="rail-error artifact-table-note">{t("rail.pptx_error", { error })}</div>;
+  if (loading || !slides) return <div className="rail-muted artifact-table-note">{t("rail.pptx_rendering")}</div>;
+  if (!slides.length) return <div className="rail-muted artifact-table-note">{t("rail.pptx_empty")}</div>;
+  const slide = slides[Math.min(active, slides.length - 1)];
+  return (
+    <div className="pptx-viewer">
+      <div className="sheet-tabs pptx-tabs">
+        {slides.map((s, i) => (
+          <button
+            key={`${s.label}-${i}`}
+            type="button"
+            className={"sheet-tab" + (i === active ? " active" : "")}
+            onClick={() => setActive(i)}
+          >
+            {s.label}
+          </button>
+        ))}
+      </div>
+      <div className="pptx-slide">
+        <div className="pptx-slide-meta">{t("rail.pptx_slide_of", { current: active + 1, total: slides.length })}</div>
+        {slide.lines.length ? (
+          <div className="pptx-slide-text">
+            {slide.lines.map((line, i) => (
+              <p key={i} className={i === 0 ? "pptx-slide-title" : undefined}>
+                {line}
+              </p>
+            ))}
+          </div>
+        ) : (
+          <p className="rail-muted">{t("rail.pptx_no_text")}</p>
+        )}
+        {slide.images.length > 0 && (
+          <div className="pptx-slide-images">
+            {slide.images.map((src, i) => (
+              <img key={i} src={src} alt="" className="pptx-slide-image" />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SheetViewer({ dataUrl, absPath }: { dataUrl: string; absPath?: string }) {
   const { t } = useTranslation();
   const [sheets, setSheets] = useState<{ name: string; rows: unknown[][] }[] | null>(null);
   const [error, setError] = useState("");
@@ -1737,11 +2068,11 @@ function SheetViewer({ dataUrl }: { dataUrl: string }) {
     setSheets(null);
     setError("");
     setActive(0);
-    const base64 = dataUrl.split(",")[1] || "";
-    import("xlsx")
-      .then((XLSX) => {
+    arrayBufferFromBinarySource(dataUrl, absPath)
+      .then(async (ab) => {
+        const XLSX = await import("xlsx");
         if (cancelled) return;
-        const wb = XLSX.read(base64, { type: "base64" });
+        const wb = XLSX.read(new Uint8Array(ab), { type: "array" });
         setSheets(
           wb.SheetNames.map((name) => ({
             name,
@@ -1753,7 +2084,7 @@ function SheetViewer({ dataUrl }: { dataUrl: string }) {
     return () => {
       cancelled = true;
     };
-  }, [dataUrl]);
+  }, [dataUrl, absPath]);
 
   if (error) return <div className="rail-error artifact-table-note">{t("rail.sheet_error", { error })}</div>;
   if (!sheets) return <div className="rail-muted artifact-table-note">{t("rail.sheet_parsing")}</div>;

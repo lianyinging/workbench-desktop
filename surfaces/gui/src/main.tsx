@@ -9,6 +9,7 @@ import { initI18n } from "./i18n";
 import { startAdminPresence } from "./adminPresence";
 import { loadIndustryAppsCatalog } from "./industry-apps";
 import { loadCoworkersCatalog } from "./coworkers-catalog";
+import { loadSkillsCatalog } from "./skills-catalog";
 import { hydratePaneWidths } from "./paneWidths";
 import "./tailwind.css";
 import "./styles.css";
@@ -24,6 +25,8 @@ startAdminPresence();
 void loadIndustryAppsCatalog();
 // Coworker catalog (package sync runs after login only).
 void loadCoworkersCatalog();
+// Skill marketplace catalog (install is click-to-install; revoke runs after login).
+void loadSkillsCatalog();
 
 // A file dropped OUTSIDE a drop target (the composer) must never navigate the webview to the
 // file itself — the browser/WKWebView default. Drop targets stopPropagation-free preventDefault
